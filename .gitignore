@@ -28,3 +28,7 @@ htmlcov/
 
 # Temporary files
 *.log
+
+MANUAL_TESTS.md
+telecom-support.jsonl
+telecom-support-v2.jsonl

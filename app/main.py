@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 
 from app.api.v1 import health
+from app.api.v1 import datasets
 from app.core.config import settings
 
 
@@ -16,6 +17,11 @@ app = FastAPI(
 
 app.include_router(
     health.router,
+    prefix=settings.api_v1_prefix,
+)
+
+app.include_router(
+    datasets.router,
     prefix=settings.api_v1_prefix,
 )
 

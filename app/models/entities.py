@@ -15,6 +15,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import Index
 
 from app.db.base import Base
 
@@ -120,6 +121,10 @@ class DatasetVersion(Base):
             "version",
             name="uq_dataset_version",
         ),
+        Index(
+            "ix_dataset_versions_dataset_id",
+            "dataset_id",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -162,6 +167,13 @@ class DatasetVersion(Base):
 
 class DatasetExample(Base):
     __tablename__ = "dataset_examples"
+
+    __table_args__ = (
+        Index(
+            "ix_dataset_examples_version_id",
+            "dataset_version_id",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
