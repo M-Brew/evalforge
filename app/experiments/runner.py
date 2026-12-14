@@ -11,6 +11,7 @@ from app.experiments.evaluation_bridge import (
     ExperimentEvaluationBridge,
 )
 from app.experiments.prompt_renderer import PromptRenderer
+from app.observability.tracing import get_tracer
 from app.models.entities import (
     Dataset,
     DatasetExample,
@@ -20,6 +21,8 @@ from app.models.entities import (
     ExperimentResult,
 )
 
+
+tracer = get_tracer(__name__)
 
 class ExperimentExecutionError(Exception):
     pass
@@ -179,68 +182,93 @@ class ExperimentRunner:
         evaluator_configs: dict[str, dict[str, Any]],
     ) -> None:
 
-        # Only the example's runtime input is exposed to the prompt.
-        # reference_answer, reference_context and metadata are for
-        # evaluation and are passed to the evaluation bridge only.
-        prompt = self.prompt_renderer.render(
-            template=experiment.prompt_template,
-            variables=example.input,
-        )
+        with tracer.start_as_current_span(
+            "example.process"
+        ) as example_span:
 
-        request = ModelRequest(
-            model_provider=experiment.model_provider,
-            model_name=experiment.model_name,
-            prompt=prompt,
-            parameters=experiment.model_parameters,
-        )
-
-        start_time = time.perf_counter()
-
-        response = self.model_adapter.generate(request)
-
-        latency_ms = int(
-            (time.perf_counter() - start_time) * 1000
-        )
-
-        result = ExperimentResult(
-            experiment_id=experiment.id,
-            dataset_example_id=example.id,
-            generated_output=response.output,
-            status="running",
-            latency_ms=latency_ms,
-            input_tokens=response.input_tokens,
-            output_tokens=response.output_tokens,
-            estimated_cost=response.estimated_cost,
-            error=None,
-        )
-
-        self.db.add(result)
-        self.db.commit()
-        self.db.refresh(result)
-
-        outcomes = self.evaluation_bridge.evaluate(
-            dataset_input=example.input,
-            generated_output=response.output,
-            reference_answer=example.reference_answer,
-            reference_context=example.reference_context,
-            evaluator_names=evaluator_names,
-            evaluator_configs=evaluator_configs,
-        )
-
-        for outcome in outcomes:
-            evaluation_result = EvaluationResult(
-                experiment_result_id=result.id,
-                evaluator_name=outcome["evaluator_name"],
-                score=outcome.get("score"),
-                passed=outcome.get("passed"),
-                explanation=outcome.get("explanation"),
-                details=outcome.get("details"),
+            example_span.set_attribute(
+                "experiment.id",
+                str(experiment.id),
             )
 
-            self.db.add(evaluation_result)
+            example_span.set_attribute(
+                "dataset.example.id",
+                str(example.id),
+            )
 
-        result.status = "completed"
-        self.db.commit()
+            # 1. Render the prompt.
+            #
+            # Only the example's runtime input is exposed to the
+            # prompt. reference_answer, reference_context and
+            # metadata are for evaluation and are passed to the
+            # evaluation bridge only.
+            with tracer.start_as_current_span("prompt.render"):
+                prompt = self.prompt_renderer.render(
+                    template=experiment.prompt_template,
+                    variables=example.input,
+                )
+
+            request = ModelRequest(
+                model_provider=experiment.model_provider,
+                model_name=experiment.model_name,
+                prompt=prompt,
+                parameters=experiment.model_parameters,
+            )
+
+            # 2. Generate the model response.
+            with tracer.start_as_current_span("model.execution"):
+                start_time = time.perf_counter()
+
+                response = self.model_adapter.generate(request)
+
+                latency_ms = int(
+                    (time.perf_counter() - start_time) * 1000
+                )
+
+            # The result is saved before evaluation so that the
+            # generated output is kept if evaluation fails.
+            result = ExperimentResult(
+                experiment_id=experiment.id,
+                dataset_example_id=example.id,
+                generated_output=response.output,
+                status="running",
+                latency_ms=latency_ms,
+                input_tokens=response.input_tokens,
+                output_tokens=response.output_tokens,
+                estimated_cost=response.estimated_cost,
+                error=None,
+            )
+
+            self.db.add(result)
+            self.db.commit()
+            self.db.refresh(result)
+
+            # 3. Evaluate the response.
+            with tracer.start_as_current_span("evaluation.run"):
+                outcomes = self.evaluation_bridge.evaluate(
+                    dataset_input=example.input,
+                    generated_output=response.output,
+                    reference_answer=example.reference_answer,
+                    reference_context=example.reference_context,
+                    evaluator_names=evaluator_names,
+                    evaluator_configs=evaluator_configs,
+                )
+
+            # 4. Persist the evaluation results.
+            for outcome in outcomes:
+                evaluation_result = EvaluationResult(
+                    experiment_result_id=result.id,
+                    evaluator_name=outcome["evaluator_name"],
+                    score=outcome.get("score"),
+                    passed=outcome.get("passed"),
+                    explanation=outcome.get("explanation"),
+                    details=outcome.get("details"),
+                )
+
+                self.db.add(evaluation_result)
+
+            result.status = "completed"
+            self.db.commit()
 
     def _persist_failed_result(
         self,

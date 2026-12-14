@@ -10,6 +10,25 @@ from app.experiments.evaluation_bridge import (
 from app.evaluation import create_evaluation_engine
 from app.api.v1 import experiments
 
+from opentelemetry.instrumentation.fastapi import (
+    FastAPIInstrumentor,
+)
+
+from app.api.v1 import metrics
+
+from app.core.config import settings
+
+from app.observability.logging import configure_logging
+from app.observability.tracing import configure_tracing
+
+configure_logging(settings.log_level)
+
+configure_tracing(
+    service_name=settings.service_name,
+    enabled=settings.otel_enabled,
+    endpoint=settings.otel_exporter_endpoint,
+)
+
 
 app = FastAPI(
     title=settings.app_name,
@@ -19,6 +38,8 @@ app = FastAPI(
     version="0.1.0",
     debug=settings.debug,
 )
+
+FastAPIInstrumentor.instrument_app(app)
 
 app.state.evaluation_bridge = ExperimentEvaluationBridge(
     create_evaluation_engine()
@@ -39,6 +60,8 @@ app.include_router(
     experiments.router,
     prefix=settings.api_v1_prefix,
 )
+
+app.include_router(metrics.router)
 
 
 @app.get("/")

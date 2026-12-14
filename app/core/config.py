@@ -23,6 +23,15 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    service_name: str = "evalforge-api"
+
+    otel_enabled: bool = False
+    otel_exporter_endpoint: str | None = None
+
+    prometheus_enabled: bool = True
+
+    log_level: str = "INFO"
+
 
 @lru_cache
 def get_settings() -> Settings:
