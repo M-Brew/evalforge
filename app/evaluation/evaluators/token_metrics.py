@@ -5,7 +5,10 @@ from app.evaluation.contracts import (
     EvaluationInput,
     EvaluationOutcome,
 )
-from app.evaluation.evaluators.base import BaseEvaluator
+from app.evaluation.evaluators.base import (
+    BaseEvaluator,
+    ThresholdOptions,
+)
 from app.evaluation.evaluators.thresholds import (
     ThresholdConfig,
 )
@@ -78,12 +81,22 @@ class TokenF1Evaluator(BaseEvaluator):
 
     name = "token_f1"
 
+    options_model = ThresholdOptions
+
     def __init__(
         self,
         threshold: ThresholdConfig | None = None,
     ):
         self.threshold = threshold or ThresholdConfig(
             minimum_score=0.8
+        )
+
+    def apply_options(
+        self,
+        overrides: dict,
+    ) -> None:
+        self.threshold = ThresholdConfig(
+            minimum_score=overrides["threshold"]
         )
 
     def evaluate(

@@ -311,6 +311,12 @@ class Experiment(Base):
         cascade="all, delete-orphan",
     )
 
+    evaluator_config: Mapped[dict] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=dict,
+    )
+
 
 class ExperimentResult(Base):
     __tablename__ = "experiment_results"

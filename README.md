@@ -69,19 +69,37 @@ Create environment configuration:
 
     docker compose up -d db
 
-### Generate database migration
-
-    alembic revision --autogenerate -m "initial schema"
-
-Inspect the generated migration before applying it.
-
 ### Apply migrations
 
+Create the database tables from the migrations in
+`migrations/versions/`:
+
     alembic upgrade head
+
+The migrations already exist, so don't generate new ones
+when setting up.
 
 ### Start the application
 
     docker compose up --build
+
+### Changing the database schema
+
+After changing the models in `app/models/`, generate a
+migration. Run this only when the database is up to date
+(`alembic upgrade head`); otherwise Alembic stops with
+"Target database is not up to date".
+
+    alembic revision --autogenerate -m "describe the change"
+
+Inspect the generated migration before applying it with
+`alembic upgrade head`.
+
+## Datasets and Prompt Templates
+
+See [docs/datasets-and-prompts.md](docs/datasets-and-prompts.md)
+for the dataset format, which fields are sent to the model, and
+prompt template examples for RAG and non-RAG applications.
 
 ## API Documentation
 

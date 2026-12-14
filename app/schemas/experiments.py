@@ -1,0 +1,125 @@
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+)
+
+
+class EvaluatorConfig(BaseModel):
+    name: str
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class ExperimentCreate(BaseModel):
+    project_id: UUID
+    dataset_version_id: UUID
+
+    name: str = Field(min_length=1, max_length=200)
+
+    model_provider: str = Field(
+        min_length=1,
+        max_length=100,
+    )
+
+    model_name: str = Field(
+        min_length=1,
+        max_length=200,
+    )
+
+    model_parameters: dict[str, Any] = Field(
+        default_factory=dict
+    )
+
+    prompt_template: str = Field(
+        min_length=1,
+        max_length=20_000,
+    )
+
+    evaluators: list[EvaluatorConfig] = Field(
+        min_length=1,
+    )
+
+    @field_validator("name", "model_provider", "model_name")
+    @classmethod
+    def strip_required_strings(cls, value: str) -> str:
+        value = value.strip()
+
+        if not value:
+            raise ValueError("This field cannot be empty.")
+
+        return value
+
+    @field_validator("evaluators")
+    @classmethod
+    def validate_unique_evaluators(
+        cls,
+        evaluators: list[EvaluatorConfig],
+    ) -> list[EvaluatorConfig]:
+        names = [item.name for item in evaluators]
+
+        if len(names) != len(set(names)):
+            raise ValueError(
+                "An evaluator cannot be configured more than once."
+            )
+
+        return evaluators
+
+
+class ExperimentRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    project_id: UUID
+    dataset_version_id: UUID
+    name: str
+    status: str
+    model_provider: str
+    model_name: str
+    model_parameters: dict[str, Any]
+    prompt_template: str
+    evaluator_config: dict[str, Any]
+    started_at: datetime | None
+    completed_at: datetime | None
+    created_at: datetime
+
+
+class ExperimentResultRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    experiment_id: UUID
+    dataset_example_id: UUID
+    generated_output: str | None
+    status: str
+    latency_ms: int | None
+    input_tokens: int | None
+    output_tokens: int | None
+    estimated_cost: float | None
+    error: str | None
+    created_at: datetime
+
+
+class EvaluationResultRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    experiment_result_id: UUID
+    evaluator_name: str
+    score: float | None
+    passed: bool | None
+    explanation: str | None
+    details: dict[str, Any] | None
+    created_at: datetime
+
+
+class ExperimentRunRead(BaseModel):
+    experiment_id: UUID
+    status: str
+    total_examples: int
+    completed_examples: int
+    failed_examples: int

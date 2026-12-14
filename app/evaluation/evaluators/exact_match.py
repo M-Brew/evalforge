@@ -2,12 +2,22 @@ from app.evaluation.contracts import (
     EvaluationInput,
     EvaluationOutcome,
 )
-from app.evaluation.evaluators.base import BaseEvaluator
+from app.evaluation.evaluators.base import (
+    BaseEvaluator,
+    EvaluatorOptions,
+)
+
+
+class ExactMatchOptions(EvaluatorOptions):
+    case_sensitive: bool = False
+    strip_whitespace: bool = True
 
 
 class ExactMatchEvaluator(BaseEvaluator):
 
     name = "exact_match"
+
+    options_model = ExactMatchOptions
 
     def __init__(
         self,

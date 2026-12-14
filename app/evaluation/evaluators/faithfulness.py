@@ -7,12 +7,17 @@ from app.evaluation.contracts import (
     EvaluationInput,
     EvaluationOutcome,
 )
-from app.evaluation.evaluators.base import BaseEvaluator
+from app.evaluation.evaluators.base import (
+    BaseEvaluator,
+    ThresholdOptions,
+)
 
 
 class FaithfulnessEvaluator(BaseEvaluator):
 
     name = "faithfulness"
+
+    options_model = ThresholdOptions
 
     def __init__(
         self,

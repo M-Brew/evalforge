@@ -6,7 +6,10 @@ from app.evaluation.contracts import (
     EvaluationInput,
     EvaluationOutcome,
 )
-from app.evaluation.evaluators.base import BaseEvaluator
+from app.evaluation.evaluators.base import (
+    BaseEvaluator,
+    ThresholdOptions,
+)
 from app.evaluation.evaluators.thresholds import (
     ThresholdConfig,
 )
@@ -47,6 +50,8 @@ class SemanticSimilarityEvaluator(BaseEvaluator):
 
     name = "semantic_similarity"
 
+    options_model = ThresholdOptions
+
     def __init__(
         self,
         model_name: str = "sentence-transformers/all-MiniLM-L6-v2",
@@ -56,6 +61,14 @@ class SemanticSimilarityEvaluator(BaseEvaluator):
 
         self.threshold = ThresholdConfig(
             minimum_score=threshold
+        )
+
+    def apply_options(
+        self,
+        overrides: dict,
+    ) -> None:
+        self.threshold = ThresholdConfig(
+            minimum_score=overrides["threshold"]
         )
 
     def evaluate(

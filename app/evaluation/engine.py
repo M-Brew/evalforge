@@ -1,3 +1,5 @@
+from typing import Any
+
 from app.evaluation.contracts import (
     EvaluationInput,
     EvaluationOutcome,
@@ -17,11 +19,21 @@ class EvaluationEngine:
         self,
         data: EvaluationInput,
         evaluator_names: list[str],
+        evaluator_configs: dict[str, dict[str, Any]] | None = None,
     ) -> list[EvaluationOutcome]:
 
-        evaluators = self.registry.get_many(
-            evaluator_names
-        )
+        evaluator_configs = evaluator_configs or {}
+
+        # Configuration errors are raised rather than recorded as
+        # an evaluator failure: they would affect every example.
+        evaluators = [
+            evaluator.configure(
+                evaluator_configs.get(evaluator.name)
+            )
+            for evaluator in self.registry.get_many(
+                evaluator_names
+            )
+        ]
 
         outcomes: list[EvaluationOutcome] = []
 
