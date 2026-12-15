@@ -21,6 +21,8 @@ from app.core.config import settings
 from app.observability.logging import configure_logging
 from app.observability.tracing import configure_tracing
 
+from app.api.v1 import comparisons
+
 configure_logging(settings.log_level)
 
 configure_tracing(
@@ -62,6 +64,11 @@ app.include_router(
 )
 
 app.include_router(metrics.router)
+
+app.include_router(
+    comparisons.router,
+    prefix=settings.api_v1_prefix,
+)
 
 
 @app.get("/")
