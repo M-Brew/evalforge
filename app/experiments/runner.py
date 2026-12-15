@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.adapters.base import ModelAdapter, ModelRequest
@@ -24,8 +24,22 @@ from app.models.entities import (
 
 tracer = get_tracer(__name__)
 
+# A result in one of these states is never executed again.
+# Failed examples are terminal for this first implementation:
+# retrying an unknown failure silently could repeat a
+# permanent error (for example, a prompt-rendering error).
+TERMINAL_RESULT_STATUSES = frozenset({"completed", "failed"})
+
+# Experiment states a worker may act on.
+EXECUTABLE_STATUSES = frozenset({"queued", "running"})
+
+
 class ExperimentExecutionError(Exception):
     pass
+
+
+class ExperimentClaimError(ExperimentExecutionError):
+    """The task may not execute this experiment."""
 
 
 class ExperimentRunner:
@@ -45,7 +59,107 @@ class ExperimentRunner:
             prompt_renderer or PromptRenderer()
         )
 
-    def run(self, experiment_id: UUID) -> dict[str, Any]:
+    def run(
+        self,
+        experiment_id: UUID,
+        task_id: str,
+    ) -> dict[str, Any]:
+        """
+        Execute or resume an experiment owned by ``task_id``.
+
+        Safe to call again with the same task ID after an
+        interruption: examples with a terminal result are
+        skipped, and an example whose model output was saved
+        but not yet evaluated reuses that output.
+
+        Unexpected errors (for example, a lost database
+        connection) are raised without changing the
+        experiment's status, so the caller can decide whether
+        to retry or to mark it failed.
+        """
+
+        try:
+            experiment, examples = self._claim(
+                experiment_id,
+                task_id,
+            )
+
+            evaluator_entries = (
+                experiment.evaluator_config["evaluators"]
+            )
+
+            evaluator_names = [
+                item["name"]
+                for item in evaluator_entries
+            ]
+
+            evaluator_configs = {
+                item["name"]: item.get("config") or {}
+                for item in evaluator_entries
+            }
+
+            results_by_example = self._load_results(experiment)
+
+            for example in examples:
+                existing_result = results_by_example.get(example.id)
+
+                if (
+                    existing_result is not None
+                    and existing_result.status
+                    in TERMINAL_RESULT_STATUSES
+                ):
+                    continue
+
+                try:
+                    self._execute_example(
+                        experiment=experiment,
+                        example=example,
+                        evaluator_names=evaluator_names,
+                        evaluator_configs=evaluator_configs,
+                        existing_result=existing_result,
+                        results_by_example=results_by_example,
+                    )
+
+                except Exception as exc:
+                    self.db.rollback()
+
+                    self._persist_failed_result(
+                        experiment=experiment,
+                        example=example,
+                        error=str(exc),
+                        existing_result=results_by_example.get(
+                            example.id
+                        ),
+                    )
+
+            self._finalize(experiment)
+
+            return {
+                "experiment_id": str(experiment.id),
+                "status": experiment.status,
+                "total_examples": experiment.total_examples,
+                "processed_examples": experiment.processed_examples,
+                "successful_examples": experiment.successful_examples,
+                "failed_examples": experiment.failed_examples,
+            }
+
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def _claim(
+        self,
+        experiment_id: UUID,
+        task_id: str,
+    ) -> tuple[Experiment, list[DatasetExample]]:
+        """
+        Lock the experiment and check that this task may run it.
+
+        A task can start an experiment in ``queued`` state, or
+        resume one in ``running`` state after redelivery. In
+        both cases the experiment's stored Celery task ID must
+        match: a different task can never take it over.
+        """
 
         experiment = self.db.scalar(
             select(Experiment)
@@ -53,16 +167,38 @@ class ExperimentRunner:
             .with_for_update()
         )
 
-        if not experiment:
-            raise ExperimentExecutionError(
-                "Experiment not found."
+        if experiment is None:
+            raise ExperimentClaimError("Experiment not found.")
+
+        if experiment.celery_task_id != task_id:
+            raise ExperimentClaimError(
+                "Task does not own this experiment."
             )
 
-        if experiment.status != "pending":
-            raise ExperimentExecutionError(
-                f"Cannot run an experiment with status "
+        if experiment.status not in EXECUTABLE_STATUSES:
+            raise ExperimentClaimError(
+                f"Experiment cannot execute from status "
                 f"'{experiment.status}'."
             )
+
+        examples = self._load_examples(experiment)
+
+        if experiment.status == "queued":
+            experiment.status = "running"
+            experiment.total_examples = len(examples)
+
+            if experiment.started_at is None:
+                experiment.started_at = datetime.now(timezone.utc)
+
+        # Commits the transition and releases the row lock.
+        self.db.commit()
+
+        return experiment, examples
+
+    def _load_examples(
+        self,
+        experiment: Experiment,
+    ) -> list[DatasetExample]:
 
         dataset_version = self.db.scalar(
             select(DatasetVersion)
@@ -88,7 +224,10 @@ class ExperimentRunner:
                     DatasetExample.dataset_version_id
                     == dataset_version.id
                 )
-                .order_by(DatasetExample.created_at)
+                .order_by(
+                    DatasetExample.created_at,
+                    DatasetExample.id,
+                )
             ).all()
         )
 
@@ -97,81 +236,24 @@ class ExperimentRunner:
                 "The selected dataset version contains no examples."
             )
 
-        experiment.status = "running"
-        experiment.started_at = datetime.now(timezone.utc)
+        return examples
 
-        self.db.commit()
+    def _load_results(
+        self,
+        experiment: Experiment,
+    ) -> dict[UUID, ExperimentResult]:
+        """Results persisted by an earlier attempt of this task."""
 
-        completed = 0
-        failed = 0
-
-        evaluator_entries = experiment.evaluator_config["evaluators"]
-
-        evaluator_names = [
-            item["name"]
-            for item in evaluator_entries
-        ]
-
-        evaluator_configs = {
-            item["name"]: item.get("config") or {}
-            for item in evaluator_entries
-        }
-
-        try:
-            for example in examples:
-                try:
-                    self._execute_example(
-                        experiment=experiment,
-                        example=example,
-                        evaluator_names=evaluator_names,
-                        evaluator_configs=evaluator_configs,
-                    )
-                    completed += 1
-
-                except Exception as exc:
-                    self.db.rollback()
-
-                    self._persist_failed_result(
-                        experiment=experiment,
-                        example=example,
-                        error=str(exc),
-                    )
-
-                    failed += 1
-
-            if failed:
-                experiment.status = "completed_with_errors"
-            else:
-                experiment.status = "completed"
-
-            experiment.completed_at = datetime.now(timezone.utc)
-
-            self.db.commit()
-
-            return {
-                "experiment_id": str(experiment.id),
-                "status": experiment.status,
-                "total_examples": len(examples),
-                "completed_examples": completed,
-                "failed_examples": failed,
-            }
-
-        except Exception:
-            self.db.rollback()
-
-            experiment = self.db.get(
-                Experiment,
-                experiment_id,
+        results = self.db.scalars(
+            select(ExperimentResult).where(
+                ExperimentResult.experiment_id == experiment.id
             )
+        ).all()
 
-            if experiment:
-                experiment.status = "failed"
-                experiment.completed_at = (
-                    datetime.now(timezone.utc)
-                )
-                self.db.commit()
-
-            raise
+        return {
+            result.dataset_example_id: result
+            for result in results
+        }
 
     def _execute_example(
         self,
@@ -180,7 +262,16 @@ class ExperimentRunner:
         example: DatasetExample,
         evaluator_names: list[str],
         evaluator_configs: dict[str, dict[str, Any]],
+        existing_result: ExperimentResult | None = None,
+        results_by_example: dict[UUID, ExperimentResult] | None = None,
     ) -> None:
+        """
+        Execute one example and persist its terminal result.
+
+        ``existing_result`` is a non-terminal result saved by an
+        interrupted attempt: its model output is reused, so the
+        model is not called again for that example.
+        """
 
         with tracer.start_as_current_span(
             "example.process"
@@ -196,65 +287,39 @@ class ExperimentRunner:
                 str(example.id),
             )
 
-            # 1. Render the prompt.
-            #
-            # Only the example's runtime input is exposed to the
-            # prompt. reference_answer, reference_context and
-            # metadata are for evaluation and are passed to the
-            # evaluation bridge only.
-            with tracer.start_as_current_span("prompt.render"):
-                prompt = self.prompt_renderer.render(
-                    template=experiment.prompt_template,
-                    variables=example.input,
-                )
-
-            request = ModelRequest(
-                model_provider=experiment.model_provider,
-                model_name=experiment.model_name,
-                prompt=prompt,
-                parameters=experiment.model_parameters,
+            example_span.set_attribute(
+                "example.resumed",
+                existing_result is not None,
             )
 
-            # 2. Generate the model response.
-            with tracer.start_as_current_span("model.execution"):
-                start_time = time.perf_counter()
+            if existing_result is not None:
+                result = existing_result
+                generated_output = result.generated_output
 
-                response = self.model_adapter.generate(request)
-
-                latency_ms = int(
-                    (time.perf_counter() - start_time) * 1000
+            else:
+                result = self._generate(
+                    experiment=experiment,
+                    example=example,
                 )
+                generated_output = result.generated_output
 
-            # The result is saved before evaluation so that the
-            # generated output is kept if evaluation fails.
-            result = ExperimentResult(
-                experiment_id=experiment.id,
-                dataset_example_id=example.id,
-                generated_output=response.output,
-                status="running",
-                latency_ms=latency_ms,
-                input_tokens=response.input_tokens,
-                output_tokens=response.output_tokens,
-                estimated_cost=response.estimated_cost,
-                error=None,
-            )
-
-            self.db.add(result)
-            self.db.commit()
-            self.db.refresh(result)
+                if results_by_example is not None:
+                    results_by_example[example.id] = result
 
             # 3. Evaluate the response.
             with tracer.start_as_current_span("evaluation.run"):
                 outcomes = self.evaluation_bridge.evaluate(
                     dataset_input=example.input,
-                    generated_output=response.output,
+                    generated_output=generated_output,
                     reference_answer=example.reference_answer,
                     reference_context=example.reference_context,
                     evaluator_names=evaluator_names,
                     evaluator_configs=evaluator_configs,
                 )
 
-            # 4. Persist the evaluation results.
+            # 4. Persist the evaluation results, the terminal
+            # result status and the progress counters in one
+            # transaction.
             for outcome in outcomes:
                 evaluation_result = EvaluationResult(
                     experiment_result_id=result.id,
@@ -268,7 +333,68 @@ class ExperimentRunner:
                 self.db.add(evaluation_result)
 
             result.status = "completed"
+            self._count_processed(experiment, succeeded=True)
+
             self.db.commit()
+
+    def _generate(
+        self,
+        *,
+        experiment: Experiment,
+        example: DatasetExample,
+    ) -> ExperimentResult:
+        """Render the prompt, call the model and save the output."""
+
+        # 1. Render the prompt.
+        #
+        # Only the example's runtime input is exposed to the
+        # prompt. reference_answer, reference_context and
+        # metadata are for evaluation and are passed to the
+        # evaluation bridge only.
+        with tracer.start_as_current_span("prompt.render"):
+            prompt = self.prompt_renderer.render(
+                template=experiment.prompt_template,
+                variables=example.input,
+            )
+
+        request = ModelRequest(
+            model_provider=experiment.model_provider,
+            model_name=experiment.model_name,
+            prompt=prompt,
+            parameters=experiment.model_parameters,
+        )
+
+        # 2. Generate the model response.
+        with tracer.start_as_current_span("model.execution"):
+            start_time = time.perf_counter()
+
+            response = self.model_adapter.generate(request)
+
+            latency_ms = int(
+                (time.perf_counter() - start_time) * 1000
+            )
+
+        # The output is saved before evaluation, as a
+        # checkpoint: if evaluation fails or the worker is
+        # interrupted, a resumed task evaluates this output
+        # instead of paying for another model call.
+        result = ExperimentResult(
+            experiment_id=experiment.id,
+            dataset_example_id=example.id,
+            generated_output=response.output,
+            status="running",
+            latency_ms=latency_ms,
+            input_tokens=response.input_tokens,
+            output_tokens=response.output_tokens,
+            estimated_cost=response.estimated_cost,
+            error=None,
+        )
+
+        self.db.add(result)
+        self.db.commit()
+        self.db.refresh(result)
+
+        return result
 
     def _persist_failed_result(
         self,
@@ -276,16 +402,10 @@ class ExperimentRunner:
         experiment: Experiment,
         example: DatasetExample,
         error: str,
+        existing_result: ExperimentResult | None = None,
     ) -> None:
 
-        existing_result = self.db.scalar(
-            select(ExperimentResult).where(
-                ExperimentResult.experiment_id == experiment.id,
-                ExperimentResult.dataset_example_id == example.id,
-            )
-        )
-
-        if existing_result:
+        if existing_result is not None:
             existing_result.status = "failed"
             existing_result.error = error[:4000]
         else:
@@ -303,4 +423,79 @@ class ExperimentRunner:
 
             self.db.add(failed_result)
 
+        self._count_processed(experiment, succeeded=False)
+
         self.db.commit()
+
+    @staticmethod
+    def _count_processed(
+        experiment: Experiment,
+        *,
+        succeeded: bool,
+    ) -> None:
+        """
+        Advance the progress counters.
+
+        Called just before the commit that persists the
+        example's terminal result, so the counters and the
+        results are always committed together.
+        """
+
+        experiment.processed_examples = (
+            (experiment.processed_examples or 0) + 1
+        )
+
+        if succeeded:
+            experiment.successful_examples = (
+                (experiment.successful_examples or 0) + 1
+            )
+        else:
+            experiment.failed_examples = (
+                (experiment.failed_examples or 0) + 1
+            )
+
+    def _finalize(self, experiment: Experiment) -> None:
+
+        if experiment.failed_examples == 0:
+            experiment.status = "completed"
+        elif experiment.successful_examples > 0:
+            experiment.status = "completed_with_errors"
+        else:
+            experiment.status = "failed"
+
+        experiment.completed_at = datetime.now(timezone.utc)
+
+        self.db.commit()
+
+
+def mark_experiment_failed(
+    db: Session,
+    *,
+    experiment_id: UUID,
+    task_id: str,
+) -> bool:
+    """
+    Mark an experiment failed after an unrecoverable task error.
+
+    Only applies while the experiment is still queued or
+    running and owned by ``task_id``, so a task that was
+    rejected by the claim can never fail someone else's
+    experiment. Returns whether the experiment was changed.
+    """
+
+    result = db.execute(
+        update(Experiment)
+        .where(
+            Experiment.id == experiment_id,
+            Experiment.celery_task_id == task_id,
+            Experiment.status.in_(EXECUTABLE_STATUSES),
+        )
+        .values(
+            status="failed",
+            completed_at=datetime.now(timezone.utc),
+        )
+    )
+
+    db.commit()
+
+    return result.rowcount == 1

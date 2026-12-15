@@ -7,6 +7,7 @@ from pydantic import (
     ConfigDict,
     Field,
     field_validator,
+    computed_field,
 )
 
 
@@ -84,6 +85,11 @@ class ExperimentRead(BaseModel):
     prompt_template: str
     evaluator_config: dict[str, Any]
     started_at: datetime | None
+    total_examples: int
+    processed_examples: int
+    successful_examples: int
+    failed_examples: int
+    celery_task_id: str | None = None
     completed_at: datetime | None
     created_at: datetime
 
@@ -123,3 +129,34 @@ class ExperimentRunRead(BaseModel):
     total_examples: int
     completed_examples: int
     failed_examples: int
+
+
+class ExperimentScheduleRead(BaseModel):
+    experiment_id: UUID
+    task_id: str
+    status: str
+    message: str
+
+
+class ExperimentProgressRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    status: str
+
+    total_examples: int
+    processed_examples: int
+    successful_examples: int
+    failed_examples: int
+
+    @computed_field
+    @property
+    def progress_percentage(self) -> float:
+        if self.total_examples == 0:
+            return 0.0
+
+        return round(
+            self.processed_examples
+            / self.total_examples
+            * 100,
+            2,
+        )

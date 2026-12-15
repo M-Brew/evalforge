@@ -6,6 +6,7 @@ from fastapi import (
     Depends,
     HTTPException,
     Request,
+    status,
 )
 from sqlalchemy.orm import Session
 
@@ -24,6 +25,8 @@ from app.schemas.experiments import (
     ExperimentResultRead,
     ExperimentRunRead,
     EvaluationResultRead,
+    ExperimentProgressRead,
+    ExperimentScheduleRead,
 )
 from app.services.experiment_service import (
     DatasetVersionNotFoundError,
@@ -42,6 +45,19 @@ from app.models.entities import (
     Experiment,
     ExperimentResult,
 )
+
+import logging
+from uuid import uuid4
+
+from opentelemetry.propagate import inject
+from sqlalchemy import update
+
+from app.observability.tracing import get_tracer
+from app.workers.tasks import execute_experiment
+
+logger = logging.getLogger(__name__)
+
+tracer = get_tracer(__name__)
 
 router = APIRouter(
     prefix="/experiments",
@@ -160,30 +176,135 @@ def get_experiment_endpoint(
 
 @router.post(
     "/{experiment_id}/run",
-    response_model=ExperimentRunRead,
+    response_model=ExperimentScheduleRead,
+    status_code=status.HTTP_202_ACCEPTED,
 )
-def run_experiment_endpoint(
+def run_experiment(
     experiment_id: UUID,
     db: DbSession,
-    evaluation_bridge: Annotated[
-        ExperimentEvaluationBridge,
-        Depends(get_evaluation_bridge),
-    ],
 ):
-    runner = ExperimentRunner(
-        db=db,
-        model_adapter=LiteLLMAdapter(),
-        evaluation_bridge=evaluation_bridge,
+    task_id = str(uuid4())
+
+    # Atomic transition: of two concurrent requests, only one
+    # can move the experiment out of "pending". Ownership is
+    # persisted before publishing so the worker can verify it.
+    claimed = db.execute(
+        update(Experiment)
+        .where(
+            Experiment.id == experiment_id,
+            Experiment.status == "pending",
+        )
+        .values(
+            status="queued",
+            celery_task_id=task_id,
+        )
     )
 
-    try:
-        return runner.run(experiment_id)
+    if claimed.rowcount != 1:
+        db.rollback()
 
-    except ExperimentExecutionError as exc:
+        if db.get(Experiment, experiment_id) is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Experiment not found.",
+            )
+
         raise HTTPException(
-            status_code=400,
-            detail=str(exc),
-        ) from exc
+            status_code=409,
+            detail="Only pending experiments can be scheduled.",
+        )
+
+    db.commit()
+
+    with tracer.start_as_current_span(
+        "experiment.schedule"
+    ) as span:
+        span.set_attribute("experiment.id", str(experiment_id))
+        span.set_attribute("celery.task_id", task_id)
+
+        # Injected per request, inside the active span, so the
+        # worker continues this request's trace.
+        trace_context: dict[str, str] = {}
+        inject(trace_context)
+
+        try:
+            execute_experiment.apply_async(
+                args=[str(experiment_id)],
+                kwargs={"trace_context": trace_context},
+                task_id=task_id,
+            )
+
+        except Exception as exc:
+            logger.exception(
+                "Could not publish experiment task",
+                extra={
+                    "experiment_id": str(experiment_id),
+                    "celery_task_id": task_id,
+                },
+            )
+
+            # Nothing ran, so return the experiment to
+            # "pending" and let the user schedule it again.
+            # Clearing the task ID also means that, if the
+            # message was in fact delivered, the worker's
+            # ownership check rejects it.
+            db.rollback()
+            db.execute(
+                update(Experiment)
+                .where(
+                    Experiment.id == experiment_id,
+                    Experiment.status == "queued",
+                    Experiment.celery_task_id == task_id,
+                )
+                .values(
+                    status="pending",
+                    celery_task_id=None,
+                )
+            )
+            db.commit()
+
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "Unable to schedule experiment. "
+                    "The task queue is unavailable; try again."
+                ),
+            ) from exc
+
+    return ExperimentScheduleRead(
+        experiment_id=experiment_id,
+        task_id=task_id,
+        status="queued",
+        message="Experiment scheduled successfully.",
+    )
+
+
+# @router.post(
+#     "/{experiment_id}/run",
+#     response_model=ExperimentRunRead,
+# )
+# def run_experiment_endpoint(
+#     experiment_id: UUID,
+#     db: DbSession,
+#     evaluation_bridge: Annotated[
+#         ExperimentEvaluationBridge,
+#         Depends(get_evaluation_bridge),
+#     ],
+# ):
+#     runner = ExperimentRunner(
+#         db=db,
+#         model_adapter=LiteLLMAdapter(),
+#         evaluation_bridge=evaluation_bridge,
+#     )
+
+#     try:
+#         return runner.run(experiment_id)
+
+#     except ExperimentExecutionError as exc:
+#         raise HTTPException(
+#             status_code=400,
+#             detail=str(exc),
+#         ) from exc
 
 
 @router.get(
@@ -244,3 +365,24 @@ def list_result_evaluations_endpoint(
             .order_by(EvaluationResult.created_at)
         ).all()
     )
+
+
+@router.get(
+    "/{experiment_id}/progress",
+    response_model=ExperimentProgressRead,
+)
+def get_experiment_progress(
+    experiment_id: UUID,
+    db: DbSession,
+):
+    try:
+        return get_experiment(
+            db,
+            experiment_id,
+        )
+
+    except ExperimentNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail=str(exc),
+        ) from exc

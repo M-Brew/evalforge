@@ -229,6 +229,13 @@ class DatasetExample(Base):
 class Experiment(Base):
     __tablename__ = "experiments"
 
+    __table_args__ = (
+        UniqueConstraint(
+            "celery_task_id",
+            name="uq_experiments_celery_task_id",
+        ),
+    )
+
     id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         primary_key=True,
@@ -315,6 +322,39 @@ class Experiment(Base):
         JSONB,
         nullable=False,
         default=dict,
+    )
+
+    total_examples: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+
+    processed_examples: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+
+    successful_examples: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+
+    failed_examples: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+
+    celery_task_id: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
     )
 
 

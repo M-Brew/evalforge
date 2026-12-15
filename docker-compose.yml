@@ -41,12 +41,15 @@ services:
 
     environment:
       DATABASE_URL: postgresql+psycopg://evalforge:evalforge_dev@db:5432/evalforge
+      REDIS_URL: redis://redis:6379/0
 
     volumes:
       - .:/app
 
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
   prometheus:
@@ -60,6 +63,47 @@ services:
     depends_on:
       - api
 
+  redis:
+    image: redis:7-alpine
+    container_name: evalforge-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  worker:
+    build: .
+    container_name: evalforge-worker
+    command: >
+      celery
+      -A app.workers.celery_app:celery_app
+      worker
+      --loglevel=info
+      --concurrency=2
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://evalforge:evalforge_dev@db:5432/evalforge
+      REDIS_URL: redis://redis:6379/0
+    # Mounted like the api service, so both run the same code.
+    # Celery does not reload on change: restart the worker
+    # (docker compose restart worker) after editing task code.
+    volumes:
+      - .:/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   evalforge_postgres_data:
   prometheus_data:
+  redis_data:
