@@ -3,7 +3,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.experiments.prompt_renderer import (
     PromptRenderer,
@@ -13,7 +13,9 @@ from app.models.entities import (
     Dataset,
     DatasetExample,
     DatasetVersion,
+    EvaluationResult,
     Experiment,
+    ExperimentResult,
     Project,
 )
 
@@ -201,3 +203,66 @@ def list_experiments(
             .order_by(Experiment.created_at.desc())
         ).all()
     )
+
+
+def list_experiment_results_detailed(
+    db: Session,
+    experiment_id: UUID,
+) -> list[tuple[ExperimentResult, DatasetExample, list[EvaluationResult]]]:
+    """
+    An experiment's results, each with its dataset example and
+    evaluation results, in dataset order.
+
+    Results are written in completion order, which varies between
+    runs, so they are ordered by their example instead. Examples
+    store no file position, and all examples from one import share
+    a created_at (PostgreSQL's now() is the transaction start), so
+    within an import they are ordered by external ID, then ID.
+    Evaluations follow the order of the experiment's evaluator
+    configuration and are loaded with one extra query rather than
+    one per result.
+    """
+
+    experiment = get_experiment(db, experiment_id)
+
+    configured = (experiment.evaluator_config or {}).get(
+        "evaluators",
+        [],
+    )
+    evaluator_order = {
+        item.get("name"): position
+        for position, item in enumerate(configured)
+    }
+
+    def evaluation_key(evaluation: EvaluationResult):
+        return (
+            evaluator_order.get(
+                evaluation.evaluator_name,
+                len(evaluator_order),
+            ),
+            evaluation.evaluator_name,
+        )
+
+    rows = db.execute(
+        select(ExperimentResult, DatasetExample)
+        .join(
+            DatasetExample,
+            ExperimentResult.dataset_example_id == DatasetExample.id,
+        )
+        .where(ExperimentResult.experiment_id == experiment_id)
+        .options(selectinload(ExperimentResult.evaluations))
+        .order_by(
+            DatasetExample.created_at,
+            DatasetExample.external_id.asc().nulls_last(),
+            DatasetExample.id,
+        )
+    ).all()
+
+    return [
+        (
+            result,
+            example,
+            sorted(result.evaluations, key=evaluation_key),
+        )
+        for result, example in rows
+    ]

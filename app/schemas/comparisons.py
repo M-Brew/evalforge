@@ -76,6 +76,18 @@ class RegressionItem(BaseModel):
 
     reason: str
 
+class OperationalRegressionItem(BaseModel):
+    metric: str
+
+    baseline_value: float
+    candidate_value: float
+
+    change_percentage: float
+
+    threshold_percentage: float
+
+    reason: str
+
 
 class RegressionReport(BaseModel):
     total_regressions: int
@@ -122,15 +134,3 @@ class ComparisonRequest(BaseModel):
         default=20.0,
         ge=0,
     )
-
-class OperationalRegressionItem(BaseModel):
-    metric: str
-
-    baseline_value: float
-    candidate_value: float
-
-    change_percentage: float
-
-    threshold_percentage: float
-
-    reason: str

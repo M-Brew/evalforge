@@ -1,0 +1,35 @@
+[
+  {
+    "_expect": "422 blank name",
+    "name": "   "
+  },
+  {
+    "_expect": "422 uppercase slug",
+    "name": "Bad Slug",
+    "slug": "Bad-Slug"
+  },
+  {
+    "_expect": "422 double hyphen",
+    "name": "Bad Slug",
+    "slug": "bad--slug"
+  },
+  {
+    "_expect": "422 trailing hyphen",
+    "name": "Bad Slug",
+    "slug": "bad-slug-"
+  },
+  {
+    "_expect": "422 unknown field",
+    "name": "Typo",
+    "descripton": "misspelt"
+  },
+  {
+    "_expect": "422 name too long (151 chars)",
+    "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+    "_expect": "409 duplicate slug (create telecom-support first)",
+    "name": "Telecom Support Copy",
+    "slug": "telecom-support"
+  }
+]

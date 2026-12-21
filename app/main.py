@@ -1,7 +1,9 @@
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1 import health
 from app.api.v1 import datasets
+from app.api.v1 import projects
 from app.core.config import settings
 
 from app.experiments.evaluation_bridge import (
@@ -41,6 +43,18 @@ app = FastAPI(
     debug=settings.debug,
 )
 
+# Lets the frontend (a different origin, e.g. localhost:3000)
+# call the API from the browser. Origins are listed explicitly
+# rather than "*" so that only known frontends are allowed.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["Content-Type", "Authorization"],
+    # Lets the browser read the total from GET /projects.
+    expose_headers=["X-Total-Count"],
+)
+
 FastAPIInstrumentor.instrument_app(app)
 
 app.state.evaluation_bridge = ExperimentEvaluationBridge(
@@ -50,6 +64,11 @@ app.state.evaluation_bridge = ExperimentEvaluationBridge(
 
 app.include_router(
     health.router,
+    prefix=settings.api_v1_prefix,
+)
+
+app.include_router(
+    projects.router,
     prefix=settings.api_v1_prefix,
 )
 

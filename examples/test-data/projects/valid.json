@@ -1,0 +1,16 @@
+[
+  {
+    "name": "Telecom Support",
+    "slug": "telecom-support",
+    "description": "RAG assistant for telecom customer support."
+  },
+  {
+    "name": "General QA",
+    "description": "Short-answer factual questions. Slug is generated from the name."
+  },
+  {
+    "name": "  Sentiment Classifier  ",
+    "slug": "sentiment-2",
+    "description": "   "
+  }
+]

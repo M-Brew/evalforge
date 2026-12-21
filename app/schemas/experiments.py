@@ -160,3 +160,28 @@ class ExperimentProgressRead(BaseModel):
             * 100,
             2,
         )
+
+class ResultExampleRead(BaseModel):
+    """The dataset example a result was generated for."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    external_id: str | None
+    input: dict[str, Any]
+    reference_answer: str | None
+    reference_context: str | None
+    metadata: dict[str, Any] = Field(
+        validation_alias="metadata_",
+    )
+
+
+class ExperimentResultDetailRead(ExperimentResultRead):
+    """
+    A result with its dataset example and evaluation results, so
+    a client can show everything about an experiment's results
+    without one request per result.
+    """
+
+    example: ResultExampleRead
+    evaluations: list[EvaluationResultRead]

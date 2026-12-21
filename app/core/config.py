@@ -1,6 +1,12 @@
 from functools import lru_cache
+from typing import Annotated
 
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import field_validator
+from pydantic_settings import (
+    BaseSettings,
+    NoDecode,
+    SettingsConfigDict,
+)
 
 
 class Settings(BaseSettings):
@@ -39,6 +45,27 @@ class Settings(BaseSettings):
 
     # Must exceed the longest experiment; see celery_app.py.
     celery_visibility_timeout_seconds: int = 6 * 60 * 60
+
+    # Browser origins allowed to call the API. Set as a
+    # comma-separated list, e.g.
+    # CORS_ORIGINS=http://localhost:3000,https://evalforge.example.com
+    # An origin is scheme + host + port, with no trailing slash.
+    cors_origins: Annotated[list[str], NoDecode] = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ]
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def split_cors_origins(cls, value):
+        if isinstance(value, str):
+            return [
+                origin.strip().rstrip("/")
+                for origin in value.split(",")
+                if origin.strip()
+            ]
+
+        return value
 
 
 @lru_cache

@@ -1,0 +1,17 @@
+{
+  "project_id": "{{PROJECT_ID}}",
+  "dataset_version_id": "{{DATASET_VERSION_ID}}",
+  "name": "bad-leak",
+  "model_provider": "openai",
+  "model_name": "gpt-4o-mini",
+  "model_parameters": {
+    "temperature": 0,
+    "max_tokens": 200
+  },
+  "prompt_template": "Q: {{ question }}\nHint: {{ reference_answer }}",
+  "evaluators": [
+    {
+      "name": "exact_match"
+    }
+  ]
+}

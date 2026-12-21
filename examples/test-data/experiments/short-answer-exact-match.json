@@ -1,0 +1,23 @@
+{
+  "project_id": "{{PROJECT_ID}}",
+  "dataset_version_id": "{{DATASET_VERSION_ID}}",
+  "name": "short-answer-exact",
+  "model_provider": "openai",
+  "model_name": "gpt-4o-mini",
+  "model_parameters": {
+    "temperature": 0,
+    "max_tokens": 200
+  },
+  "prompt_template": "Answer the question with only the answer itself: a single word, number or short phrase. No punctuation, no explanation.\n\nQuestion: {{ question }}",
+  "evaluators": [
+    {
+      "name": "exact_match",
+      "config": {
+        "case_sensitive": false
+      }
+    },
+    {
+      "name": "token_f1"
+    }
+  ]
+}

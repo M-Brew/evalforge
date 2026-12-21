@@ -23,6 +23,8 @@ from app.schemas.experiments import (
     ExperimentCreate,
     ExperimentRead,
     ExperimentResultRead,
+    ExperimentResultDetailRead,
+    ResultExampleRead,
     ExperimentRunRead,
     EvaluationResultRead,
     ExperimentProgressRead,
@@ -36,6 +38,7 @@ from app.services.experiment_service import (
     create_experiment,
     get_experiment,
     list_experiments,
+    list_experiment_results_detailed,
 )
 
 from sqlalchemy import select
@@ -335,6 +338,45 @@ def list_experiment_results_endpoint(
             .order_by(ExperimentResult.created_at)
         ).all()
     )
+
+
+@router.get(
+    "/{experiment_id}/results/detailed",
+    response_model=list[ExperimentResultDetailRead],
+)
+def list_experiment_results_detailed_endpoint(
+    experiment_id: UUID,
+    db: DbSession,
+):
+    """
+    Results with their dataset example and evaluation results,
+    in dataset order. Evaluations follow the order of the
+    experiment's evaluator configuration.
+    """
+
+    try:
+        rows = list_experiment_results_detailed(
+            db,
+            experiment_id,
+        )
+
+    except ExperimentNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail=str(exc),
+        ) from exc
+
+    return [
+        ExperimentResultDetailRead(
+            **ExperimentResultRead.model_validate(result).model_dump(),
+            example=ResultExampleRead.model_validate(example),
+            evaluations=[
+                EvaluationResultRead.model_validate(evaluation)
+                for evaluation in evaluations
+            ],
+        )
+        for result, example, evaluations in rows
+    ]
 
 
 @router.get(

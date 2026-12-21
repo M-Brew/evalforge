@@ -1,0 +1,2 @@
+{"external_id": "tel-001", "input": {"question": "What is the price of the 5GB bundle?", "context": "Data bundles: the 1GB bundle costs GHS 12 and is valid for 7 days. The 5GB bundle costs GHS 50 and is valid for 30 days. The 10GB bundle costs GHS 90 and is valid for 30 days. Unused data does not roll over."}, "reference_answer": "The 5GB bundle costs GHS 50.", "reference_context": "The 5GB bundle costs GHS 50 and is valid for 30 days.", "metadata": {"category": "data-bundles", "difficulty": "easy"}}
+{"external_id": "x-1", "input": {}, "reference_answer": "n/a"}

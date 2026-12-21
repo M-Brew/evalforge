@@ -1,0 +1,9 @@
+external_id,input,reference_answer,metadata
+sent-001,"The new 10GB bundle is great value, I love it!",positive,"{""channel"": ""twitter""}"
+sent-002,My mobile money transfer failed twice and nobody helped me.,negative,"{""channel"": ""email""}"
+sent-003,"Network was down all morning, very frustrating.",negative,"{""channel"": ""twitter""}"
+sent-004,Support fixed my SIM issue in five minutes. Brilliant service.,positive,"{""channel"": ""whatsapp""}"
+sent-005,"I was charged twice, and the refund still hasn't arrived.",negative,{}
+sent-006,"Roaming in Togo worked perfectly, thanks!",positive,
+sent-007,Prices went up again — disappointing.,negative,"{""channel"": ""email"", ""language"": ""en""}"
+sent-008,"Fast internet, fair price, friendly staff.",positive,"{""channel"": ""survey""}"

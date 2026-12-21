@@ -1,0 +1,26 @@
+[
+  {
+    "_expect": "200 rename keeps slug",
+    "name": "Telecom Support (renamed)"
+  },
+  {
+    "_expect": "200 clears description",
+    "description": null
+  },
+  {
+    "_expect": "200 explicit slug change",
+    "slug": "telecom-support-v2"
+  },
+  {
+    "_expect": "422 null name",
+    "name": null
+  },
+  {
+    "_expect": "422 null slug",
+    "slug": null
+  },
+  {
+    "_expect": "422 unknown field",
+    "title": "nope"
+  }
+]

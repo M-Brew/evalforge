@@ -1,0 +1,17 @@
+{
+  "project_id": "{{PROJECT_ID}}",
+  "dataset_version_id": "{{DATASET_VERSION_ID}}",
+  "name": "multi-field-doc-qa",
+  "model_provider": "openai",
+  "model_name": "gpt-4o-mini",
+  "model_parameters": {
+    "temperature": 0,
+    "max_tokens": 200
+  },
+  "prompt_template": "You are answering questions about the document \"{{ document_title }}\".\n\n{{ document }}\n\nAnswer in {{ language }}, in one sentence: {{ question }}",
+  "evaluators": [
+    {
+      "name": "semantic_similarity"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "project_id": "{{PROJECT_ID}}",
+  "dataset_version_id": "{{DATASET_VERSION_ID}}",
+  "name": "bad-dupes",
+  "model_provider": "openai",
+  "model_name": "gpt-4o-mini",
+  "model_parameters": {
+    "temperature": 0,
+    "max_tokens": 200
+  },
+  "prompt_template": "You are a helpful customer support assistant for a mobile network.\n\nAnswer the customer's question using only the supplied context.\nIf the context does not contain the answer, reply exactly:\n\"I cannot determine that from the information provided.\"\n\nContext:\n{{ context }}\n\nCustomer question:\n{{ question }}\n\nAnswer in one short sentence.",
+  "evaluators": [
+    {
+      "name": "exact_match"
+    },
+    {
+      "name": "exact_match"
+    }
+  ]
+}

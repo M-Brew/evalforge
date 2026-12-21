@@ -1,0 +1,7 @@
+{
+  "baseline_experiment_id": "{{BASELINE_EXPERIMENT_ID}}",
+  "candidate_experiment_id": "{{CANDIDATE_EXPERIMENT_ID}}",
+  "score_regression_threshold": 0.05,
+  "latency_regression_threshold_percentage": 20.0,
+  "cost_regression_threshold_percentage": 20.0
+}

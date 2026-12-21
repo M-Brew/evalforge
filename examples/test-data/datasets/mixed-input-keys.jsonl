@@ -1,0 +1,3 @@
+{"external_id": "mix-001", "input": {"question": "What is the capital of Ghana?", "context": "Accra is the capital of Ghana."}, "reference_answer": "Accra"}
+{"external_id": "mix-002", "input": {"question": "What is the capital of Kenya?"}, "reference_answer": "Nairobi"}
+{"external_id": "mix-003", "input": "What is the capital of Nigeria?", "reference_answer": "Abuja"}

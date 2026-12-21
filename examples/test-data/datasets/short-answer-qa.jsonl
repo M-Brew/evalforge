@@ -1,0 +1,10 @@
+{"external_id": "geo-001", "input": {"question": "What is the capital of Ghana?"}, "reference_answer": "Accra", "metadata": {"category": "geography"}}
+{"external_id": "geo-002", "input": {"question": "What is the capital of Kenya?"}, "reference_answer": "Nairobi", "metadata": {"category": "geography"}}
+{"external_id": "geo-003", "input": {"question": "Which ocean lies off the coast of Ghana?"}, "reference_answer": "Atlantic", "metadata": {"category": "geography"}}
+{"external_id": "math-001", "input": {"question": "What is 12 multiplied by 12?"}, "reference_answer": "144", "metadata": {"category": "math"}}
+{"external_id": "math-002", "input": {"question": "What is 15% of 200?"}, "reference_answer": "30", "metadata": {"category": "math"}}
+{"external_id": "math-003", "input": {"question": "What is the square root of 81?"}, "reference_answer": "9", "metadata": {"category": "math"}}
+{"external_id": "sci-001", "input": {"question": "What is the chemical symbol for gold?"}, "reference_answer": "Au", "metadata": {"category": "science"}}
+{"external_id": "sci-002", "input": {"question": "How many planets are in the Solar System?"}, "reference_answer": "8", "metadata": {"category": "science"}}
+{"external_id": "sci-003", "input": {"question": "What gas do plants absorb from the air for photosynthesis?"}, "reference_answer": "Carbon dioxide", "metadata": {"category": "science"}}
+{"external_id": "lang-001", "input": {"question": "What is the plural of 'mouse'?"}, "reference_answer": "Mice", "metadata": {"category": "language"}}
