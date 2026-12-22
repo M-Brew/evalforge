@@ -5,15 +5,44 @@ export class ApiError extends Error {
   constructor(
     message: string,
     public status: number,
-    public details?: unknown
+    public details?: unknown,
+    /** Machine-readable code, e.g. "EXPERIMENT_NOT_FOUND". */
+    public code?: string
   ) {
     super(message);
     this.name = "ApiError";
   }
 }
 
-// FastAPI validation errors (422) return `detail` as a list of
-// { loc, msg } objects; other errors return a string.
+// Sent with every request. The API requires it for writes
+// authenticated by the session cookie: a cross-site page cannot
+// add it, so forged requests from other sites are refused.
+export const CSRF_HEADER = "X-EvalForge-CSRF";
+
+// Dispatched when the API rejects the session (expired or
+// missing), so the auth provider can send the user to sign in.
+export const UNAUTHORIZED_EVENT = "evalforge:unauthorized";
+
+type ErrorEnvelope = {
+  error: {
+    code: string;
+    message: string;
+    details?: unknown;
+  };
+};
+
+function isErrorEnvelope(value: unknown): value is ErrorEnvelope {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "error" in value &&
+    typeof (value as ErrorEnvelope).error === "object" &&
+    (value as ErrorEnvelope).error !== null
+  );
+}
+
+// Validation errors (422) carry a list of { loc, msg } objects
+// in `details`; they are listed field by field.
 function formatDetail(detail: unknown): string {
   if (!Array.isArray(detail)) {
     return String(detail);
@@ -57,6 +86,8 @@ async function request<T>(
 
   const headers = new Headers(options.headers);
 
+  headers.set(CSRF_HEADER, "1");
+
   const isFormData =
     options.body instanceof FormData;
 
@@ -76,6 +107,8 @@ async function request<T>(
             ? options.body as BodyInit | null
             : JSON.stringify(options.body),
       cache: "no-store",
+      // Sends the HTTP-only session cookie to the API's origin.
+      credentials: "include",
     }
   );
 
@@ -88,19 +121,31 @@ async function request<T>(
       details = await response.text();
     }
 
-    const message =
-      typeof details === "object" &&
-      details !== null &&
-      "detail" in details
-        ? formatDetail(
-            (details as { detail: unknown }).detail
-          )
-        : `Request failed with status ${response.status}`;
+    let message = `Request failed with status ${response.status}`;
+    let code: string | undefined;
+
+    if (isErrorEnvelope(details)) {
+      code = details.error.code;
+      message =
+        code === "VALIDATION_ERROR" &&
+        Array.isArray(details.error.details)
+          ? formatDetail(details.error.details)
+          : details.error.message;
+    }
+
+    if (
+      response.status === 401 &&
+      typeof window !== "undefined" &&
+      !path.startsWith("/auth/")
+    ) {
+      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+    }
 
     throw new ApiError(
       message,
       response.status,
-      details
+      details,
+      code
     );
   }
 

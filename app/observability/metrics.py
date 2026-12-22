@@ -53,3 +53,55 @@ EXAMPLE_RESULTS = Counter(
     "Total example results by status",
     ["status"],
 )
+
+# --- API -------------------------------------------------------------
+#
+# Labelled by route template ("/api/v1/experiments/{experiment_id}"),
+# never the concrete path: IDs in labels would create a new time
+# series per resource. Request and experiment IDs belong in logs
+# and traces instead.
+
+API_REQUESTS = Counter(
+    "evalforge_api_requests_total",
+    "Total API requests",
+    ["method", "route", "status"],
+)
+
+API_REQUEST_LATENCY = Histogram(
+    "evalforge_api_request_duration_seconds",
+    "API request duration in seconds",
+    ["method", "route"],
+    buckets=(
+        0.005,
+        0.01,
+        0.025,
+        0.05,
+        0.1,
+        0.25,
+        0.5,
+        1.0,
+        2.5,
+        5.0,
+        10.0,
+    ),
+)
+
+# --- Execution -------------------------------------------------------
+
+MODEL_RETRIES = Counter(
+    "evalforge_model_retries_total",
+    "Model calls retried after a transient provider error",
+    ["provider"],
+)
+
+EVALUATOR_FAILURES = Counter(
+    "evalforge_evaluator_failures_total",
+    "Evaluator runs that raised an error",
+    ["evaluator"],
+)
+
+OUTBOX_EVENTS = Counter(
+    "evalforge_outbox_events_total",
+    "Outbox events processed by the dispatcher, by outcome",
+    ["event_type", "outcome"],
+)

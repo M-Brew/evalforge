@@ -1,10 +1,13 @@
 import logging
 import uuid
+
+import litellm
 from unittest.mock import Mock, patch
 
 import pytest
 from prometheus_client import REGISTRY
 
+from app.core.config import settings
 from app.adapters.base import ModelRequest
 from app.adapters.litellm_adapter import LiteLLMAdapter
 
@@ -192,7 +195,9 @@ def generate(model, response=None, cost=0.0001, error=None):
         COMPLETION_COST,
         **cost_kwargs,
     ):
-        return LiteLLMAdapter().generate(make_request(model))
+        # One attempt, so each test sees a single provider call;
+        # retries are tested separately below.
+        return LiteLLMAdapter(max_retries=1).generate(make_request(model))
 
 
 def test_successful_call_increments_success_counter():
@@ -314,3 +319,111 @@ def test_exception_is_reraised_after_being_recorded(caplog):
     assert record.exc_info[1] is error
     assert record.model == model
 
+
+
+# Limits and retries.
+
+
+def make_litellm_error(cls, message="provider error"):
+    return cls(message=message, llm_provider=PROVIDER, model="m")
+
+
+def test_timeout_and_output_limit_are_always_sent():
+    request = ModelRequest(
+        model_provider=PROVIDER,
+        model_name=unique_model(),
+        prompt="Hi",
+        parameters={},
+    )
+
+    with patch(COMPLETION, return_value=make_response()) as completion, patch(
+        COMPLETION_COST,
+        return_value=0.0,
+    ):
+        LiteLLMAdapter(max_retries=1).generate(request)
+
+    kwargs = completion.call_args.kwargs
+    assert kwargs["timeout"] == settings.model_timeout_seconds
+    assert kwargs["max_tokens"] == settings.model_default_max_output_tokens
+    assert kwargs["drop_params"] is True
+
+
+def test_limits_above_the_platform_maximum_are_lowered():
+    request = ModelRequest(
+        model_provider=PROVIDER,
+        model_name=unique_model(),
+        prompt="Hi",
+        parameters={"timeout": 10_000, "max_tokens": 1_000_000},
+    )
+
+    with patch(COMPLETION, return_value=make_response()) as completion, patch(
+        COMPLETION_COST,
+        return_value=0.0,
+    ):
+        LiteLLMAdapter(max_retries=1).generate(request)
+
+    kwargs = completion.call_args.kwargs
+    assert kwargs["timeout"] == settings.model_max_timeout_seconds
+    assert kwargs["max_tokens"] == settings.model_max_output_tokens
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        TimeoutError("timed out"),
+        make_litellm_error(litellm.RateLimitError),
+        make_litellm_error(litellm.ServiceUnavailableError),
+        make_litellm_error(litellm.APIConnectionError),
+    ],
+)
+def test_transient_errors_are_retried_with_backoff(error):
+    model = unique_model()
+    delays = []
+    adapter = LiteLLMAdapter(max_retries=3, sleep=delays.append)
+
+    with patch(
+        COMPLETION,
+        side_effect=[error, error, make_response()],
+    ) as completion, patch(COMPLETION_COST, return_value=0.0):
+        response = adapter.generate(make_request(model))
+
+    assert response.output == "The bundle costs GHS 50."
+    assert completion.call_count == 3
+    assert len(delays) == 2
+    # Exponential with jitter: the second wait's ceiling is
+    # twice the first's.
+    assert delays[0] <= settings.model_retry_backoff_seconds
+    assert delays[1] <= settings.model_retry_backoff_seconds * 2
+    assert requests_total(model, "error") == 2
+    assert requests_total(model, "success") == 1
+
+
+def test_retries_are_bounded():
+    model = unique_model()
+    error = TimeoutError("timed out")
+    adapter = LiteLLMAdapter(max_retries=3, sleep=lambda _: None)
+
+    with patch(COMPLETION, side_effect=error) as completion:
+        with pytest.raises(TimeoutError):
+            adapter.generate(make_request(model))
+
+    assert completion.call_count == 3
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        make_litellm_error(litellm.BadRequestError),
+        make_litellm_error(litellm.AuthenticationError),
+        make_litellm_error(litellm.NotFoundError),
+        ValueError("invalid configuration"),
+    ],
+)
+def test_permanent_errors_are_not_retried(error):
+    adapter = LiteLLMAdapter(max_retries=3, sleep=lambda _: None)
+
+    with patch(COMPLETION, side_effect=error) as completion:
+        with pytest.raises(type(error)):
+            adapter.generate(make_request(unique_model()))
+
+    assert completion.call_count == 1

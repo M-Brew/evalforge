@@ -1,0 +1,9 @@
+node_modules
+.next
+.git
+.DS_Store
+*.log
+tsconfig.tsbuildinfo
+# The API URL comes from the NEXT_PUBLIC_API_BASE_URL build arg.
+.env
+.env.*

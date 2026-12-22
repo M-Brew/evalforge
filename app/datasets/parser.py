@@ -5,14 +5,17 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from app.core.exceptions import (
+    ValidationError as ApplicationValidationError,
+)
 from app.schemas.datasets import DatasetExampleCreate
 
 
 MAX_EXAMPLES_PER_IMPORT = 10_000
 
 
-class DatasetImportError(Exception):
-    pass
+class DatasetImportError(ApplicationValidationError):
+    code = "DATASET_IMPORT_INVALID"
 
 
 def parse_input(

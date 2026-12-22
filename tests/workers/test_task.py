@@ -128,3 +128,98 @@ def test_task_is_registered_under_its_public_name():
     from app.workers.celery_app import celery_app
 
     assert "evalforge.execute_experiment" in celery_app.tasks
+
+
+# --- Retries and duplicate deliveries --------------------------------
+
+
+def test_examples_leased_elsewhere_retry_after_the_lease(runner):
+    from app.experiments.runner import ExamplesStillLeasedError
+
+    runner.run.side_effect = ExamplesStillLeasedError(2, 120.0)
+
+    with (
+        patch.object(tasks, "mark_experiment_failed") as mark_failed,
+        patch.object(
+            tasks.execute_experiment,
+            "retry",
+            side_effect=Retry(),
+        ) as retry,
+    ):
+        with pytest.raises(Retry):
+            tasks.execute_experiment.apply(
+                args=[EXPERIMENT_ID],
+                task_id="task-1",
+                throw=True,
+            )
+
+    kwargs = retry.call_args.kwargs
+    assert kwargs["countdown"] == 120.0
+    assert kwargs["kwargs"]["lease_waits"] == 1
+    # Waiting on leases does not use up the infrastructure retries.
+    assert kwargs["kwargs"]["infrastructure_retries"] == 0
+    mark_failed.assert_not_called()
+
+
+def test_infrastructure_retries_are_bounded(runner):
+    runner.run.side_effect = OperationalError("select", {}, Exception())
+
+    with patch.object(tasks, "mark_experiment_failed") as mark_failed:
+        result = tasks.execute_experiment.apply(
+            args=[EXPERIMENT_ID],
+            kwargs={
+                "infrastructure_retries": tasks.MAX_INFRASTRUCTURE_RETRIES,
+            },
+            task_id="task-1",
+        )
+
+    assert result.failed()
+    mark_failed.assert_called_once()
+
+
+def test_retry_delay_backs_off_exponentially_with_jitter():
+    for retries in range(5):
+        ceiling = min(
+            tasks.INFRASTRUCTURE_RETRY_BASE_SECONDS * 2 ** retries,
+            tasks.INFRASTRUCTURE_RETRY_MAX_SECONDS,
+        )
+        delay = tasks.infrastructure_retry_delay(retries)
+
+        assert ceiling / 2 <= delay <= ceiling
+
+
+def test_duplicate_delivery_of_a_finished_experiment_is_a_no_op(runner):
+    from app.experiments.runner import ExperimentAlreadyFinishedError
+
+    runner.run.side_effect = ExperimentAlreadyFinishedError("completed")
+
+    with patch.object(tasks, "mark_experiment_failed") as mark_failed:
+        result = tasks.execute_experiment.apply(
+            args=[EXPERIMENT_ID],
+            task_id="task-1",
+        )
+
+    assert result.successful()
+    mark_failed.assert_not_called()
+
+
+def test_request_id_from_scheduling_is_set_while_the_task_runs(runner):
+    from app.core.request_context import request_id_var
+
+    seen = []
+
+    def run(**_kwargs):
+        seen.append(request_id_var.get())
+        return {"status": "completed"}
+
+    runner.run.side_effect = run
+
+    tasks.execute_experiment.apply(
+        args=[EXPERIMENT_ID],
+        kwargs={"request_id": "req-42"},
+        task_id="task-1",
+    )
+
+    # Every worker log record carries the scheduling request's ID.
+    assert seen == ["req-42"]
+    assert request_id_var.get() is None

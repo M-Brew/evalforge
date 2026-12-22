@@ -32,3 +32,5 @@ htmlcov/
 MANUAL_TESTS.md
 telecom-support.jsonl
 telecom-support-v2.jsonl
+# Database backups
+backups/

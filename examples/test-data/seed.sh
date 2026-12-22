@@ -5,8 +5,12 @@
 #   RUN=1 ./examples/test-data/seed.sh      # also run experiments and compare them (calls the model API)
 #   API=http://localhost:8000/api/v1 ./examples/test-data/seed.sh
 #
-# Needs curl and jq, and the API running. RUN=1 needs a worker running
-# and a provider key (OPENAI_API_KEY by default) in the API's environment.
+# Needs curl and jq, and the API running. RUN=1 needs the outbox
+# dispatcher and a worker running, and a provider key (OPENAI_API_KEY by
+# default) in the worker's environment.
+#
+# Signs in as SEED_EMAIL (default seed@example.com), registering it on the
+# first run. Set SEED_PASSWORD to use a password other than the default.
 set -euo pipefail
 
 API="${API:-http://localhost:8000/api/v1}"
@@ -20,15 +24,27 @@ check() {  # check <label> <expected-status> <actual-status>
   else fail=$((fail+1)); printf '  \033[31mFAIL\033[0m %-55s expected %s, got %s\n' "$1" "$2" "$3"; fi
 }
 post_json() {  # post_json <path> <json> -> writes body to $BODY, prints status
-  curl -s -o "$BODY" -w '%{http_code}' -X POST "$API$1" -H 'Content-Type: application/json' -d "$2"
+  curl -s ${AUTH[@]+"${AUTH[@]}"} -o "$BODY" -w '%{http_code}' -X POST "$API$1" -H 'Content-Type: application/json' -d "$2"
 }
 upload() {  # upload <dataset_id> <file> -> prints status
-  curl -s -o "$BODY" -w '%{http_code}' -X POST "$API/datasets/$1/versions/import" -F "file=@$2"
+  curl -s ${AUTH[@]+"${AUTH[@]}"} -o "$BODY" -w '%{http_code}' -X POST "$API/datasets/$1/versions/import" -F "file=@$2"
 }
 fill() {  # fill <template-file> <project_id> <version_id>
   jq --arg p "$2" --arg v "$3" '.project_id=$p | .dataset_version_id=$v' "$1"
 }
 BODY="$(mktemp)"; trap 'rm -f "$BODY" "${BIG:-}"' EXIT
+
+echo "== Authentication"
+SEED_EMAIL="${SEED_EMAIL:-seed@example.com}"
+SEED_PASSWORD="${SEED_PASSWORD:-seed-password-change-me}"
+CREDENTIALS="$(jq -n --arg e "$SEED_EMAIL" --arg p "$SEED_PASSWORD" '{email:$e,password:$p}')"
+AUTH=()
+s=$(post_json /auth/register "$CREDENTIALS")
+[[ "$s" == 201 || "$s" == 409 ]] && echo "     user $SEED_EMAIL ready" || { echo "register failed: $s $(cat "$BODY")"; exit 1; }
+s=$(post_json /auth/login "$CREDENTIALS")
+check "sign in as $SEED_EMAIL" 200 "$s"
+AUTH=(-H "Authorization: Bearer $(jq -r .access_token "$BODY")")
+check "request without a token is rejected" 401 "$(curl -s -o /dev/null -w '%{http_code}' "$API/projects")"
 
 echo "== Projects"
 s=$(post_json /projects "$(jq --arg s "telecom-support-$SUFFIX" '.[0] | .slug=$s' "$HERE/projects/valid.json")")
@@ -44,8 +60,8 @@ for i in $(seq 0 $((n-1))); do
   body=$(jq --arg s "$TELECOM_SLUG" 'del(._expect) | if .slug == "telecom-support" then .slug=$s else . end' <<<"$item")
   check "project: $label" "${label%% *}" "$(post_json /projects "$body")"
 done
-check "get project by id" 200 "$(curl -s -o "$BODY" -w '%{http_code}' "$API/projects/$TELECOM")"
-check "get unknown project" 404 "$(curl -s -o "$BODY" -w '%{http_code}' "$API/projects/00000000-0000-0000-0000-000000000000")"
+check "get project by id" 200 "$(curl -s ${AUTH[@]+"${AUTH[@]}"} -o "$BODY" -w '%{http_code}' "$API/projects/$TELECOM")"
+check "get unknown project" 404 "$(curl -s ${AUTH[@]+"${AUTH[@]}"} -o "$BODY" -w '%{http_code}' "$API/projects/00000000-0000-0000-0000-000000000000")"
 
 echo "== Datasets and uploads"
 mkds() {  # mkds <project_id> <name> -> dataset id
@@ -71,12 +87,12 @@ BAD_DS=$(mkds "$GENERAL" invalid-uploads)
 for f in "$HERE"/datasets/invalid/*; do
   s=$(upload "$BAD_DS" "$f")
   [[ "$s" =~ ^4 ]] && s_ok=$s || s_ok=4xx
-  check "reject $(basename "$f"): $(jq -r '.detail|tostring' "$BODY" | tr '\n' ' ' | cut -c1-40)" "$s_ok" "$s"
+  check "reject $(basename "$f"): $(jq -r '.error.message|tostring' "$BODY" | tr '\n' ' ' | cut -c1-40)" "$s_ok" "$s"
 done
 BIG="$(mktemp).jsonl"
 python3 -c "import json,sys; sys.stdout.write((json.dumps({'input':{'question':'x'*1000}})+'\n')*11000)" > "$BIG"
 check "reject 11 MB file" 413 "$(upload "$BAD_DS" "$BIG")"
-check "list examples (page_size=5)" 200 "$(curl -s -o "$BODY" -w '%{http_code}' "$API/datasets/$TEL_DS/versions/$TEL_V2/examples?page_size=5")"
+check "list examples (page_size=5)" 200 "$(curl -s ${AUTH[@]+"${AUTH[@]}"} -o "$BODY" -w '%{http_code}' "$API/datasets/$TEL_DS/versions/$TEL_V2/examples?page_size=5")"
 
 echo "== Experiments"
 mkexp() {  # mkexp <file> <project> <version> <expected> -> sets EXP_ID
@@ -104,12 +120,12 @@ mkexp "$E/invalid/probe-bad-evaluator-config.json" "$TELECOM" "$TEL_V2" 201;    
 
 if [[ "$RUN" == "1" ]]; then
   echo "== Running experiments (calls the model provider)"
+  # One at a time: a project may have only a few active experiments
+  # (MAX_ACTIVE_EXPERIMENTS_PER_PROJECT).
   for id in $BASE $CAND $CAND2 $QA_EXP $SEN_EXP $P1 $P2 $P3; do
-    curl -s -o /dev/null -X POST "$API/experiments/$id/run"
-  done
-  for id in $BASE $CAND $CAND2 $QA_EXP $SEN_EXP $P1 $P2 $P3; do
+    curl -s ${AUTH[@]+"${AUTH[@]}"} -o /dev/null -X POST "$API/experiments/$id/run"
     for _ in $(seq 1 90); do
-      st=$(curl -s "$API/experiments/$id/progress" | jq -r .status)
+      st=$(curl -s ${AUTH[@]+"${AUTH[@]}"} "$API/experiments/$id/progress" | jq -r .status)
       [[ "$st" == queued || "$st" == running || "$st" == pending ]] || break; sleep 2
     done
     echo "     $id -> $st"

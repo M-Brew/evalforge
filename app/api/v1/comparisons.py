@@ -1,17 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from fastapi import APIRouter
 
-from app.db.session import get_db
-
+from app.api.dependencies import CurrentUser, DbSession
 from app.schemas.comparisons import (
     ComparisonRequest,
     ExperimentComparisonRead,
 )
-
-from app.services.comparison_service import (
-    ComparisonService,
-    ComparisonError,
-)
+from app.services.comparison_service import ComparisonService
 
 
 router = APIRouter(
@@ -26,38 +20,30 @@ router = APIRouter(
 )
 def compare_experiments(
     request: ComparisonRequest,
-    db: Session = Depends(get_db),
+    db: DbSession,
+    user: CurrentUser,
 ):
-    service = ComparisonService(db)
+    """
+    Compare a candidate experiment with a baseline.
 
-    try:
-        return service.compare(
-            baseline_experiment_id=(
-                request.baseline_experiment_id
-            ),
-            candidate_experiment_id=(
-                request.candidate_experiment_id
-            ),
-            score_regression_threshold=(
-                request.score_regression_threshold
-            ),
-            latency_regression_threshold_percentage=(
-                request.latency_regression_threshold_percentage
-            ),
-            cost_regression_threshold_percentage=(
-                request.cost_regression_threshold_percentage
-            ),
-        )
+    - 404 if either experiment does not exist or is not the
+      user's.
+    - 422 if they cannot be compared (different projects or
+      dataset versions, not completed, the same experiment).
+    """
 
-    except ComparisonError as exc:
-        message = str(exc)
+    service = ComparisonService(db, owner_id=user.id)
 
-        if "not found" in message.lower():
-            status_code = 404
-        else:
-            status_code = 422
-
-        raise HTTPException(
-            status_code=status_code,
-            detail=message,
-        )
+    return service.compare(
+        baseline_experiment_id=request.baseline_experiment_id,
+        candidate_experiment_id=request.candidate_experiment_id,
+        score_regression_threshold=(
+            request.score_regression_threshold
+        ),
+        latency_regression_threshold_percentage=(
+            request.latency_regression_threshold_percentage
+        ),
+        cost_regression_threshold_percentage=(
+            request.cost_regression_threshold_percentage
+        ),
+    )

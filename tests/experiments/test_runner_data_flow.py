@@ -4,8 +4,8 @@ Data flow from a dataset file to the model and the evaluators.
 Examples are parsed from JSONL with the real import parser, run
 through ExperimentRunner._execute_example with a recording model
 adapter, and evaluated by the real evaluation bridge and engine.
-The database session is a stub: these tests need no database,
-provider credentials or network.
+Results go to an in-memory execution store: these tests need no
+database, provider credentials or network.
 """
 
 import json
@@ -39,10 +39,9 @@ from app.experiments.prompt_renderer import (
 from app.experiments.runner import ExperimentRunner
 from app.models.entities import (
     DatasetExample,
-    EvaluationResult,
     Experiment,
-    ExperimentResult,
 )
+from tests.fakes import InMemoryExecutionStore
 
 
 # Distinct strings make leaks detectable: none of the reference or
@@ -85,23 +84,6 @@ class RecordingAdapter(ModelAdapter):
         return ModelResponse(output=self.output)
 
 
-class StubSession:
-    """The subset of Session that _execute_example uses."""
-
-    def __init__(self):
-        self.added: list[object] = []
-
-    def add(self, instance):
-        self.added.append(instance)
-
-    def commit(self):
-        pass
-
-    def refresh(self, instance):
-        if getattr(instance, "id", None) is None:
-            instance.id = uuid.uuid4()
-
-
 def load_examples(*rows: dict) -> list[DatasetExample]:
     """Parse rows with the import parser, as an upload would be."""
 
@@ -138,7 +120,7 @@ def make_experiment(template: str) -> Experiment:
 
 
 def make_runner(adapter, bridge=None):
-    session = StubSession()
+    store = InMemoryExecutionStore(Experiment(id=uuid.uuid4()))
 
     if bridge is None:
         registry = EvaluatorRegistry()
@@ -149,18 +131,23 @@ def make_runner(adapter, bridge=None):
         )
 
     runner = ExperimentRunner(
-        db=session,
+        db=Mock(),
         model_adapter=adapter,
         evaluation_bridge=bridge,
+        store=store,
     )
 
-    return runner, session
+    return runner, store
 
 
 def execute(runner, template, example, evaluators=("exact_match",)):
+    experiment = make_experiment(template)
+    lease = runner.store.acquire(experiment.id, example.id)
+
     runner._execute_example(
-        experiment=make_experiment(template),
+        experiment=experiment,
         example=example,
+        lease=lease,
         evaluator_names=list(evaluators),
         evaluator_configs={},
     )
@@ -242,10 +229,7 @@ def test_non_rag_example_with_only_a_question_still_works():
         "Answer the question:\n\nWhat is the capital of Ghana?"
     )
 
-    [evaluation] = [
-        item for item in session.added
-        if isinstance(item, EvaluationResult)
-    ]
+    [evaluation] = session.evaluations
     assert evaluation.evaluator_name == "exact_match"
     assert evaluation.passed is True
 
@@ -365,9 +349,6 @@ def test_rendered_prompt_is_the_message_litellm_sends():
         "anthropic/claude-opus-5-5"
     )
 
-    [result] = [
-        item for item in session.added
-        if isinstance(item, ExperimentResult)
-    ]
+    [result] = session.results.values()
     assert result.generated_output == "GHS 50."
     assert result.status == "completed"

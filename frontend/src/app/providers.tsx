@@ -2,6 +2,8 @@
 
 import { CssBaseline, ThemeProvider } from "@mui/material";
 import { ReactNode } from "react";
+
+import { AuthProvider } from "@/components/auth/AuthProvider";
 import theme from "./theme";
 
 export default function Providers({
@@ -12,7 +14,7 @@ export default function Providers({
   return (
     <ThemeProvider theme={theme}>
       <CssBaseline />
-      {children}
+      <AuthProvider>{children}</AuthProvider>
     </ThemeProvider>
   );
 }

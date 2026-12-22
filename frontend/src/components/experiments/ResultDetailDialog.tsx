@@ -82,6 +82,21 @@ export default function ResultDetailDialog({
                     : "Example"}
                 </Typography>
                 <OutcomeChip outcome={resultOutcome(result)} />
+                {result.evaluation_status === "completed_with_errors" && (
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    color="warning"
+                    label="Evaluator error"
+                  />
+                )}
+                {(result.attempt_count ?? 1) > 1 && (
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    label={`Attempt ${result.attempt_count}`}
+                  />
+                )}
               </Stack>
               <Typography variant="body2" color="text.secondary">
                 {position !== undefined && total !== undefined

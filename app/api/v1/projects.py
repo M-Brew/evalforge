@@ -3,16 +3,13 @@ from uuid import UUID
 
 from fastapi import (
     APIRouter,
-    Depends,
-    HTTPException,
     Path,
     Query,
     Response,
     status,
 )
-from sqlalchemy.orm import Session
 
-from app.db.session import get_db
+from app.api.dependencies import CurrentUser, DbSession
 from app.schemas.projects import (
     SLUG_MAX_LENGTH,
     ProjectCreate,
@@ -21,10 +18,6 @@ from app.schemas.projects import (
     ProjectUpdate,
 )
 from app.services.project_service import (
-    ProjectHasActiveExperimentsError,
-    ProjectNotEmptyError,
-    ProjectNotFoundError,
-    ProjectSlugConflictError,
     create_project,
     delete_project,
     get_project,
@@ -35,28 +28,15 @@ from app.services.project_service import (
 )
 
 
+# Service errors (not found, slug conflict, not empty...) are
+# ApplicationErrors, turned into responses by the handler in
+# app.main, so the endpoints do not map them one by one.
 router = APIRouter(
     prefix="/projects",
     tags=["Projects"],
 )
 
-DbSession = Annotated[Session, Depends(get_db)]
-
 MAX_PAGE_SIZE = 100
-
-
-def _not_found(exc: ProjectNotFoundError) -> HTTPException:
-    return HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail=str(exc),
-    )
-
-
-def _conflict(exc: Exception) -> HTTPException:
-    return HTTPException(
-        status_code=status.HTTP_409_CONFLICT,
-        detail=str(exc),
-    )
 
 
 @router.post(
@@ -67,18 +47,15 @@ def _conflict(exc: Exception) -> HTTPException:
 def create_project_endpoint(
     data: ProjectCreate,
     db: DbSession,
+    user: CurrentUser,
 ):
     """
-    Create a project. Without a slug, one is generated from the
-    name ("Telecom Support" -> "telecom-support", or
-    "telecom-support-2" if taken).
+    Create a project owned by the current user. Without a slug,
+    one is generated from the name ("Telecom Support" ->
+    "telecom-support", or "telecom-support-2" if taken).
     """
 
-    try:
-        return create_project(db, data)
-
-    except ProjectSlugConflictError as exc:
-        raise _conflict(exc) from exc
+    return create_project(db, data, owner_id=user.id)
 
 
 @router.get(
@@ -88,6 +65,7 @@ def create_project_endpoint(
 def list_projects_endpoint(
     response: Response,
     db: DbSession,
+    user: CurrentUser,
     search: Annotated[
         str | None,
         Query(
@@ -99,12 +77,14 @@ def list_projects_endpoint(
     offset: Annotated[int, Query(ge=0)] = 0,
 ):
     """
-    Projects, newest first. The total number of matching
-    projects is returned in the ``X-Total-Count`` header.
+    The current user's projects, newest first. The total number
+    of matching projects is returned in the ``X-Total-Count``
+    header.
     """
 
     projects, total = list_projects(
         db,
+        owner_id=user.id,
         search=search,
         limit=limit,
         offset=offset,
@@ -124,12 +104,9 @@ def list_projects_endpoint(
 def get_project_by_slug_endpoint(
     slug: Annotated[str, Path(max_length=SLUG_MAX_LENGTH)],
     db: DbSession,
+    user: CurrentUser,
 ):
-    try:
-        return get_project_by_slug(db, slug)
-
-    except ProjectNotFoundError as exc:
-        raise _not_found(exc) from exc
+    return get_project_by_slug(db, slug, owner_id=user.id)
 
 
 @router.get(
@@ -139,12 +116,9 @@ def get_project_by_slug_endpoint(
 def get_project_endpoint(
     project_id: UUID,
     db: DbSession,
+    user: CurrentUser,
 ):
-    try:
-        return get_project(db, project_id)
-
-    except ProjectNotFoundError as exc:
-        raise _not_found(exc) from exc
+    return get_project(db, project_id, owner_id=user.id)
 
 
 @router.get(
@@ -154,17 +128,14 @@ def get_project_endpoint(
 def get_project_summary_endpoint(
     project_id: UUID,
     db: DbSession,
+    user: CurrentUser,
 ):
     """
     Counts of the project's datasets, versions, examples and
     experiments by status. Useful before deleting a project.
     """
 
-    try:
-        return get_project_summary(db, project_id)
-
-    except ProjectNotFoundError as exc:
-        raise _not_found(exc) from exc
+    return get_project_summary(db, project_id, owner_id=user.id)
 
 
 @router.patch(
@@ -175,20 +146,14 @@ def update_project_endpoint(
     project_id: UUID,
     data: ProjectUpdate,
     db: DbSession,
+    user: CurrentUser,
 ):
     """
     Change the fields sent. Renaming keeps the slug; send
     ``slug`` to change it.
     """
 
-    try:
-        return update_project(db, project_id, data)
-
-    except ProjectNotFoundError as exc:
-        raise _not_found(exc) from exc
-
-    except ProjectSlugConflictError as exc:
-        raise _conflict(exc) from exc
+    return update_project(db, project_id, data, owner_id=user.id)
 
 
 @router.delete(
@@ -198,6 +163,7 @@ def update_project_endpoint(
 def delete_project_endpoint(
     project_id: UUID,
     db: DbSession,
+    user: CurrentUser,
     force: Annotated[
         bool,
         Query(
@@ -211,23 +177,13 @@ def delete_project_endpoint(
     """
     Delete a project.
 
-    - 404 if it does not exist.
+    - 404 if it does not exist or belongs to another user.
     - 409 if it has queued or running experiments, even with
       ``force``.
     - 409 if it has datasets or experiments and ``force`` is
       not set.
     """
 
-    try:
-        delete_project(db, project_id, force=force)
-
-    except ProjectNotFoundError as exc:
-        raise _not_found(exc) from exc
-
-    except (
-        ProjectHasActiveExperimentsError,
-        ProjectNotEmptyError,
-    ) as exc:
-        raise _conflict(exc) from exc
+    delete_project(db, project_id, owner_id=user.id, force=force)
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)

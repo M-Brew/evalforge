@@ -107,7 +107,19 @@ class ExperimentResultRead(BaseModel):
     output_tokens: int | None
     estimated_cost: float | None
     error: str | None
+    # "completed_with_errors" when an evaluator failed but the
+    # model output is valid; null until evaluated.
+    evaluation_status: str | None = None
+    # More than one means a worker died while executing the
+    # example and the model may have been called again.
+    attempt_count: int = 0
     created_at: datetime
+
+    @field_validator("attempt_count", mode="before")
+    @classmethod
+    def default_attempt_count(cls, value):
+        # Unflushed rows have no server default yet.
+        return 0 if value is None else value
 
 
 class EvaluationResultRead(BaseModel):

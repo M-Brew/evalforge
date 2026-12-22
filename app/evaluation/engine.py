@@ -52,8 +52,14 @@ class EvaluationEngine:
                     explanation=(
                         f"Evaluation failed: {type(exc).__name__}"
                     ),
+                    # evaluation_failed distinguishes an evaluator
+                    # error from a low score; the experiment
+                    # runner counts it and keeps the example's
+                    # model output.
                     details={
                         "error": str(exc),
+                        "error_type": type(exc).__name__,
+                        "evaluation_failed": True,
                     },
                 )
 

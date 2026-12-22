@@ -43,7 +43,7 @@ def make_project(**overrides) -> Project:
 
 
 @pytest.fixture
-def client():
+def client(authenticated):
     app.dependency_overrides[get_db] = lambda: MagicMock()
 
     yield TestClient(app)
@@ -87,7 +87,7 @@ def test_create_project_with_invalid_body_returns_422(client):
     create.assert_not_called()
 
 
-def test_list_projects_returns_array_and_total_header(client):
+def test_list_projects_returns_array_and_total_header(client, current_user):
     projects = [make_project(), make_project(slug="other")]
 
     with patch(
@@ -106,6 +106,8 @@ def test_list_projects_returns_array_and_total_header(client):
     ]
     assert response.headers["X-Total-Count"] == "7"
     assert list_projects.call_args.kwargs == {
+        # Only the current user's projects are listed.
+        "owner_id": current_user.id,
         "search": "tel",
         "limit": 2,
         "offset": 4,
@@ -231,7 +233,7 @@ def test_summary(client):
     assert body["active_experiment_count"] == 1
 
 
-def test_delete_project(client):
+def test_delete_project(client, current_user):
     project_id = uuid.uuid4()
 
     with patch(f"{ROUTER}.delete_project") as delete:
@@ -239,17 +241,23 @@ def test_delete_project(client):
 
     assert response.status_code == 204
     assert response.content == b""
-    assert delete.call_args.kwargs == {"force": False}
+    assert delete.call_args.kwargs == {
+        "owner_id": current_user.id,
+        "force": False,
+    }
 
 
-def test_delete_project_with_force(client):
+def test_delete_project_with_force(client, current_user):
     with patch(f"{ROUTER}.delete_project") as delete:
         response = client.delete(
             f"/api/v1/projects/{uuid.uuid4()}?force=true"
         )
 
     assert response.status_code == 204
-    assert delete.call_args.kwargs == {"force": True}
+    assert delete.call_args.kwargs == {
+        "owner_id": current_user.id,
+        "force": True,
+    }
 
 
 @pytest.mark.parametrize(
@@ -264,4 +272,30 @@ def test_delete_conflicts_return_409(client, error):
         response = client.delete(f"/api/v1/projects/{uuid.uuid4()}")
 
     assert response.status_code == 409
-    assert response.json()["detail"] == str(error)
+    assert response.json()["error"] == {
+        "code": error.code,
+        "message": str(error),
+        "details": error.details,
+    }
+
+
+def test_requests_without_authentication_are_rejected():
+    # No `authenticated` fixture: the real dependency runs.
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+
+    try:
+        response = TestClient(app).get("/api/v1/projects")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "NOT_AUTHENTICATED"
+
+
+def test_service_calls_are_scoped_to_the_current_user(client, current_user):
+    project = make_project()
+
+    with patch(f"{ROUTER}.get_project", return_value=project) as get:
+        client.get(f"/api/v1/projects/{project.id}")
+
+    assert get.call_args.kwargs == {"owner_id": current_user.id}

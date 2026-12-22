@@ -3,6 +3,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.exceptions import ApplicationError
 from app.datasets.parser import (
     DatasetImportError,
     parse_dataset_file,
@@ -11,36 +12,50 @@ from app.models.entities import (
     Dataset,
     DatasetExample,
     DatasetVersion,
-    Project,
 )
 from app.schemas.datasets import DatasetCreate
+from app.services.authorization import (
+    DatasetNotFoundError,
+    DatasetVersionNotFoundError,
+    ProjectNotFoundError,
+    get_owned_dataset,
+    get_owned_dataset_version,
+    get_owned_project,
+)
+
+__all__ = [
+    "DatasetImportError",
+    "DatasetNotFoundError",
+    "DatasetVersionNotFoundError",
+    "FileTooLargeError",
+    "MAX_IMPORT_SIZE_BYTES",
+    "ProjectNotFoundError",
+    "create_dataset",
+    "get_dataset",
+    "get_dataset_version",
+    "import_dataset_version",
+    "list_dataset_examples",
+    "list_dataset_versions",
+    "list_datasets",
+]
 
 
 MAX_IMPORT_SIZE_BYTES = 10 * 1024 * 1024
 
 
-class DatasetNotFoundError(Exception):
-    pass
-
-
-class ProjectNotFoundError(Exception):
-    pass
+class FileTooLargeError(ApplicationError):
+    code = "FILE_TOO_LARGE"
+    status_code = 413
 
 
 def create_dataset(
     db: Session,
     data: DatasetCreate,
+    *,
+    owner_id: UUID,
 ) -> Dataset:
 
-    project = db.get(
-        Project,
-        data.project_id,
-    )
-
-    if project is None:
-        raise ProjectNotFoundError(
-            "The specified project does not exist."
-        )
+    get_owned_project(db, data.project_id, owner_id)
 
     dataset = Dataset(
         project_id=data.project_id,
@@ -59,25 +74,21 @@ def create_dataset(
 def get_dataset(
     db: Session,
     dataset_id: UUID,
+    *,
+    owner_id: UUID,
 ) -> Dataset:
 
-    dataset = db.get(
-        Dataset,
-        dataset_id,
-    )
-
-    if dataset is None:
-        raise DatasetNotFoundError(
-            "Dataset not found."
-        )
-
-    return dataset
+    return get_owned_dataset(db, dataset_id, owner_id)
 
 
 def list_datasets(
     db: Session,
     project_id: UUID,
+    *,
+    owner_id: UUID,
 ) -> list[Dataset]:
+
+    get_owned_project(db, project_id, owner_id)
 
     statement = (
         select(Dataset)
@@ -99,14 +110,21 @@ def import_dataset_version(
     dataset_id: UUID,
     filename: str,
     file_content: bytes,
+    *,
+    owner_id: UUID,
 ) -> tuple[DatasetVersion, int]:
 
     if len(file_content) > MAX_IMPORT_SIZE_BYTES:
-        raise DatasetImportError(
+        raise FileTooLargeError(
             "File exceeds the maximum allowed size of 10 MB."
         )
 
-    # Parse and validate before opening the database transaction.
+    # Checked before parsing so an unauthorised caller cannot
+    # make the API parse a large file.
+    get_owned_dataset(db, dataset_id, owner_id)
+    db.rollback()
+
+    # Parse and validate before opening the write transaction.
     examples = parse_dataset_file(
         filename=filename,
         file_content=file_content,
@@ -115,22 +133,18 @@ def import_dataset_version(
     try:
         # Lock the dataset row so concurrent imports for the
         # same dataset cannot calculate the same version number.
-        dataset = db.scalar(
-            select(Dataset)
-            .where(Dataset.id == dataset_id)
-            .with_for_update()
+        dataset = get_owned_dataset(
+            db,
+            dataset_id,
+            owner_id,
+            for_update=True,
         )
-
-        if dataset is None:
-            raise DatasetNotFoundError(
-                "Dataset not found."
-            )
 
         current_version = db.scalar(
             select(
                 func.max(DatasetVersion.version)
             ).where(
-                DatasetVersion.dataset_id == dataset_id
+                DatasetVersion.dataset_id == dataset.id
             )
         )
 
@@ -139,7 +153,7 @@ def import_dataset_version(
         ) + 1
 
         version = DatasetVersion(
-            dataset_id=dataset_id,
+            dataset_id=dataset.id,
             version=next_version,
         )
 
@@ -173,11 +187,14 @@ def import_dataset_version(
 def list_dataset_versions(
     db: Session,
     dataset_id: UUID,
+    *,
+    owner_id: UUID,
 ) -> list[tuple[DatasetVersion, int]]:
 
     dataset = get_dataset(
         db,
         dataset_id,
+        owner_id=owner_id,
     )
 
     statement = (
@@ -215,6 +232,10 @@ def list_dataset_examples(
     page: int = 1,
     page_size: int = 50,
 ) -> tuple[list[DatasetExample], int]:
+    """
+    A page of a version's examples. Callers must have checked
+    access to the version (see get_dataset_version).
+    """
 
     if page < 1:
         raise ValueError(
@@ -224,16 +245,6 @@ def list_dataset_examples(
     if not 1 <= page_size <= 200:
         raise ValueError(
             "Page size must be between 1 and 200."
-        )
-
-    version = db.get(
-        DatasetVersion,
-        version_id,
-    )
-
-    if version is None:
-        raise DatasetNotFoundError(
-            "Dataset version not found."
         )
 
     count_statement = (
@@ -266,25 +277,18 @@ def list_dataset_examples(
 
     return records, total
 
+
 def get_dataset_version(
     db: Session,
     dataset_id: UUID,
     version_id: UUID,
+    *,
+    owner_id: UUID,
 ) -> DatasetVersion:
 
-    statement = (
-        select(DatasetVersion)
-        .where(
-            DatasetVersion.id == version_id,
-            DatasetVersion.dataset_id == dataset_id,
-        )
+    return get_owned_dataset_version(
+        db,
+        version_id,
+        owner_id,
+        dataset_id=dataset_id,
     )
-
-    version = db.scalar(statement)
-
-    if version is None:
-        raise DatasetNotFoundError(
-            "Dataset version not found."
-        )
-
-    return version
