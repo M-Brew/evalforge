@@ -1,28 +1,15 @@
-import {
-  Chip,
-  LinearProgress,
-  Stack,
-  Typography,
-} from "@mui/material";
+import { LinearProgress, Stack, Typography } from "@mui/material";
 
+import { fontMono } from "@/app/theme";
+import StatusBadge from "@/components/common/StatusBadge";
 import { ExperimentProgress } from "@/lib/types";
-
-const colors = {
-  pending: "default",
-  queued: "info",
-  running: "warning",
-  completed: "success",
-  completed_with_errors: "warning",
-  failed: "error",
-} as const;
+import { experimentStatusTone } from "./experimentStatusTone";
 
 export default function ExperimentStatus({
   progress,
 }: {
   progress: ExperimentProgress;
 }) {
-  const color = colors[progress.status];
-
   const percentage =
     progress.total_examples > 0
       ? (
@@ -37,25 +24,31 @@ export default function ExperimentStatus({
         direction="row"
         sx={{ justifyContent: "space-between", alignItems: "center" }}
       >
-        <Typography sx={{ fontWeight: 600 }}>
+        <Typography variant="h6" component="h2">
           Execution progress
         </Typography>
 
-        <Chip
+        <StatusBadge
+          size="medium"
           label={progress.status.replaceAll("_", " ")}
-          color={color}
+          tone={experimentStatusTone[progress.status]}
         />
       </Stack>
 
       <LinearProgress
         variant="determinate"
         value={percentage}
+        color={progress.status === "failed" ? "error" : "primary"}
+        aria-label="Examples processed"
       />
 
-      <Typography variant="body2" color="text.secondary">
-        {progress.processed_examples} of{" "}
-        {progress.total_examples} processed ·{" "}
-        {progress.failed_examples} failed
+      <Typography
+        variant="body2"
+        color="text.secondary"
+        sx={{ fontFamily: fontMono, fontVariantNumeric: "tabular-nums" }}
+      >
+        {progress.processed_examples} / {progress.total_examples} processed
+        · {progress.failed_examples} failed
       </Typography>
     </Stack>
   );

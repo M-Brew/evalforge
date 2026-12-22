@@ -19,6 +19,7 @@ import {
   humanizeKey,
   isEmptyValue,
 } from "./exampleFormatting";
+import { fontMono } from "@/app/theme";
 
 // Input fields with their own column; any others are summarised
 // in one "More inputs" column and shown in full in the dialog.
@@ -138,7 +139,7 @@ function buildColumns(inputKeys: string[]): GridColDef<DatasetExample>[] {
         row.external_id ? (
           <Typography
             variant="body2"
-            sx={{ fontFamily: "monospace", wordBreak: "break-all" }}
+            sx={{ fontFamily: fontMono, wordBreak: "break-all" }}
           >
             {row.external_id}
           </Typography>
@@ -225,7 +226,7 @@ function ClampedText({ value }: { value: unknown }) {
         whiteSpace: "normal",
         wordBreak: "break-word",
         lineHeight: 1.5,
-        fontFamily: isStructured ? "monospace" : undefined,
+        fontFamily: isStructured ? fontMono : undefined,
       }}
     >
       {formatCellValue(value)}

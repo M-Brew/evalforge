@@ -30,6 +30,7 @@ import {
   isEmptyValue,
   sortInputKeys,
 } from "./exampleFormatting";
+import { fontMono } from "@/app/theme";
 
 type Props = {
   example: DatasetExample | null;
@@ -307,7 +308,7 @@ function Field({
             <Typography
               variant="caption"
               color="text.secondary"
-              sx={{ fontFamily: "monospace" }}
+              sx={{ fontFamily: fontMono }}
             >
               {`{{ ${variable} }}`}
             </Typography>
@@ -327,7 +328,7 @@ function Field({
             bgcolor: "action.hover",
             whiteSpace: "pre-wrap",
             wordBreak: "break-word",
-            fontFamily: isStructured ? "monospace" : undefined,
+            fontFamily: isStructured ? fontMono : undefined,
             fontSize: isStructured ? "0.8125rem" : "0.9375rem",
             lineHeight: 1.6,
           }}
@@ -365,7 +366,7 @@ function MetadataRow({
           m: 0,
           whiteSpace: "pre-wrap",
           wordBreak: "break-word",
-          fontFamily: isStructured ? "monospace" : undefined,
+          fontFamily: isStructured ? fontMono : undefined,
         }}
       >
         {isEmptyValue(value) ? "—" : formatDetailValue(value)}

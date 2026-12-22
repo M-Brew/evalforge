@@ -20,6 +20,7 @@ import {
   safeRedirectPath,
   useAuth,
 } from "@/components/auth/AuthProvider";
+import BrandMark from "@/components/layout/BrandMark";
 
 const PASSWORD_MIN_LENGTH = 8;
 
@@ -73,86 +74,100 @@ function LoginForm() {
         p: 2,
       }}
     >
-      <Card sx={{ width: "100%", maxWidth: 400 }}>
-        <CardContent sx={{ p: 4 }}>
-          <Typography variant="h5" sx={{ fontWeight: 700, mb: 0.5 }}>
-            EvalForge
-          </Typography>
-          <Typography color="text.secondary" sx={{ mb: 3 }}>
-            {registering ? "Create an account" : "Sign in to continue"}
-          </Typography>
-
-          <Box component="form" onSubmit={handleSubmit} noValidate>
-            <Stack spacing={2}>
-              {error && <Alert severity="error">{error}</Alert>}
-
-              <TextField
-                label="Email"
-                type="email"
-                autoComplete="email"
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                required
-                fullWidth
-                autoFocus
-              />
-
-              <TextField
-                label="Password"
-                type="password"
-                autoComplete={
-                  registering ? "new-password" : "current-password"
-                }
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                helperText={
-                  registering
-                    ? `At least ${PASSWORD_MIN_LENGTH} characters`
-                    : undefined
-                }
-                required
-                fullWidth
-              />
-
-              <Button
-                type="submit"
-                variant="contained"
-                size="large"
-                disabled={
-                  submitting ||
-                  !email ||
-                  password.length <
-                    (registering ? PASSWORD_MIN_LENGTH : 1)
-                }
-              >
-                {submitting ? (
-                  <CircularProgress size={22} />
-                ) : registering ? (
-                  "Create account"
-                ) : (
-                  "Sign in"
-                )}
-              </Button>
-
-              <Typography variant="body2" color="text.secondary">
-                {registering
-                  ? "Already have an account? "
-                  : "No account yet? "}
-                <MuiLink
-                  component="button"
-                  type="button"
-                  onClick={() => {
-                    setError(null);
-                    setMode(registering ? "login" : "register");
-                  }}
-                >
-                  {registering ? "Sign in" : "Create one"}
-                </MuiLink>
-              </Typography>
-            </Stack>
+      <Stack spacing={3} sx={{ width: "100%", maxWidth: 400 }}>
+        <Stack spacing={1.5} sx={{ alignItems: "center", textAlign: "center" }}>
+          <BrandMark size={40} />
+          <Box>
+            <Typography variant="h4" component="h1">
+              {registering ? "Create your account" : "Sign in to EvalForge"}
+            </Typography>
+            <Typography color="text.secondary" sx={{ mt: 0.5 }}>
+              {registering
+                ? "Start evaluating your LLM applications."
+                : "Evaluate, compare and monitor your LLM applications."}
+            </Typography>
           </Box>
-        </CardContent>
-      </Card>
+        </Stack>
+
+        <Card>
+          <CardContent sx={{ p: 4, "&:last-child": { pb: 4 } }}>
+            <Box component="form" onSubmit={handleSubmit} noValidate>
+              <Stack spacing={2}>
+                {error && <Alert severity="error">{error}</Alert>}
+
+                <TextField
+                  label="Email"
+                  type="email"
+                  autoComplete="email"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  required
+                  fullWidth
+                  autoFocus
+                />
+
+                <TextField
+                  label="Password"
+                  type="password"
+                  autoComplete={
+                    registering ? "new-password" : "current-password"
+                  }
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  helperText={
+                    registering
+                      ? `At least ${PASSWORD_MIN_LENGTH} characters`
+                      : undefined
+                  }
+                  required
+                  fullWidth
+                />
+
+                <Button
+                  type="submit"
+                  variant="contained"
+                  size="large"
+                  fullWidth
+                  disabled={
+                    submitting ||
+                    !email ||
+                    password.length <
+                      (registering ? PASSWORD_MIN_LENGTH : 1)
+                  }
+                >
+                  {submitting ? (
+                    <CircularProgress size={20} color="inherit" />
+                  ) : registering ? (
+                    "Create account"
+                  ) : (
+                    "Sign in"
+                  )}
+                </Button>
+
+                <Typography
+                  variant="body2"
+                  color="text.secondary"
+                  sx={{ textAlign: "center" }}
+                >
+                  {registering
+                    ? "Already have an account? "
+                    : "No account yet? "}
+                  <MuiLink
+                    component="button"
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setMode(registering ? "login" : "register");
+                    }}
+                  >
+                    {registering ? "Sign in" : "Create one"}
+                  </MuiLink>
+                </Typography>
+              </Stack>
+            </Box>
+          </CardContent>
+        </Card>
+      </Stack>
     </Box>
   );
 }

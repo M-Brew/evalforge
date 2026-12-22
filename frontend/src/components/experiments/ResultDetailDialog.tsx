@@ -37,6 +37,7 @@ import {
   formatScore,
   resultOutcome,
 } from "./experimentMetrics";
+import { fontMono } from "@/app/theme";
 
 type Props = {
   result: ExperimentResultDetail | null;
@@ -295,7 +296,7 @@ function EvaluationCard({
               <Typography
                 component="dd"
                 variant="caption"
-                sx={{ m: 0, fontFamily: "monospace", wordBreak: "break-word" }}
+                sx={{ m: 0, fontFamily: fontMono, wordBreak: "break-word" }}
               >
                 {formatDetailValue(value) || "—"}
               </Typography>

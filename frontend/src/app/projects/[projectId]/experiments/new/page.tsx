@@ -25,6 +25,21 @@ import {
   Experiment,
 } from "@/lib/types";
 
+// Suggested model for each provider. Changing the provider swaps
+// the model only while it is still one of these suggestions, so a
+// model the user typed is never overwritten.
+const DEFAULT_MODELS: Record<string, string> = {
+  anthropic: "claude-opus-5-5",
+  openai: "gpt-4o-mini",
+  ollama: "llama3.2",
+};
+
+// Providers already default to a temperature of 1, so at 1 the
+// parameter is left out of the request. Some models (Claude Opus
+// 5.5 among them) support no other value; LiteLLM drops it for
+// them rather than failing the call.
+const PROVIDER_DEFAULT_TEMPERATURE = 1;
+
 export default function NewExperimentPage() {
   const params = useParams();
   const router = useRouter();
@@ -39,8 +54,8 @@ export default function NewExperimentPage() {
   const [versionId, setVersionId] = useState("");
 
   const [name, setName] = useState("");
-  const [provider, setProvider] = useState("openai");
-  const [model, setModel] = useState("gpt-4o-mini");
+  const [provider, setProvider] = useState("anthropic");
+  const [model, setModel] = useState(DEFAULT_MODELS.anthropic);
 
   const [prompt, setPrompt] = useState(
     `You are a helpful assistant.
@@ -54,7 +69,17 @@ Question:
 Answer using only the provided context.`
   );
 
-  const [temperature, setTemperature] = useState("0");
+  const [temperature, setTemperature] = useState(
+    String(PROVIDER_DEFAULT_TEMPERATURE)
+  );
+
+  function changeProvider(next: string) {
+    setProvider(next);
+
+    if (Object.values(DEFAULT_MODELS).includes(model.trim())) {
+      setModel(DEFAULT_MODELS[next] ?? "");
+    }
+  }
 
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -100,11 +125,13 @@ Answer using only the provided context.`
           model_provider: provider,
           model_name: model.trim(),
           prompt_template: prompt,
-          model_parameters: {
-            temperature: Number(temperature),
-          },
+          model_parameters:
+            Number(temperature) === PROVIDER_DEFAULT_TEMPERATURE
+              ? {}
+              : { temperature: Number(temperature) },
           evaluators: [
             { name: "exact_match" },
+            { name: "token_f1" },
             { name: "semantic_similarity" },
           ],
         }
@@ -201,13 +228,13 @@ Answer using only the provided context.`
                 label="Provider"
                 value={provider}
                 onChange={(event) =>
-                  setProvider(event.target.value)
+                  changeProvider(event.target.value)
                 }
               >
-                <MenuItem value="openai">OpenAI</MenuItem>
                 <MenuItem value="anthropic">
                   Anthropic
                 </MenuItem>
+                <MenuItem value="openai">OpenAI</MenuItem>
                 <MenuItem value="ollama">Ollama</MenuItem>
               </Select>
             </FormControl>
@@ -236,6 +263,7 @@ Answer using only the provided context.`
                   step: 0.1,
                 }
               }}
+              helperText="1 uses the provider's default. Claude Opus 5.5 supports only the default and ignores other values."
               fullWidth
             />
 

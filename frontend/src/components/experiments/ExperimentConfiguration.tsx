@@ -10,6 +10,7 @@ import {
 import { ReactNode } from "react";
 
 import { Experiment } from "@/lib/types";
+import { fontMono } from "@/app/theme";
 
 export default function ExperimentConfiguration({
   experiment,
@@ -97,7 +98,7 @@ export default function ExperimentConfiguration({
                 p: 2,
                 borderRadius: 1,
                 bgcolor: "action.hover",
-                fontFamily: "monospace",
+                fontFamily: fontMono,
                 fontSize: 13,
                 whiteSpace: "pre-wrap",
                 wordBreak: "break-word",

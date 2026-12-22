@@ -1,20 +1,20 @@
-import { Chip } from "@mui/material";
+import StatusBadge, { StatusTone } from "@/components/common/StatusBadge";
 
 import { ResultOutcome } from "./experimentMetrics";
 
-const appearance = {
-  passed: { label: "Passed", color: "success" },
-  failed: { label: "Failed evaluation", color: "error" },
-  error: { label: "Error", color: "warning" },
-  pending: { label: "No verdict", color: "default" },
-} as const;
+const appearance: Record<ResultOutcome, { label: string; tone: StatusTone }> = {
+  passed: { label: "Passed", tone: "success" },
+  failed: { label: "Failed evaluation", tone: "error" },
+  error: { label: "Error", tone: "warning" },
+  pending: { label: "No verdict", tone: "default" },
+};
 
 export default function OutcomeChip({
   outcome,
 }: {
   outcome: ResultOutcome;
 }) {
-  const { label, color } = appearance[outcome];
+  const { label, tone } = appearance[outcome];
 
-  return <Chip size="small" label={label} color={color} />;
+  return <StatusBadge label={label} tone={tone} />;
 }

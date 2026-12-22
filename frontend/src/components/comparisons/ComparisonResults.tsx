@@ -55,6 +55,7 @@ import {
   operationalMetricLabel,
   summaryRows,
 } from "./comparisonFormatting";
+import { chartColors } from "@/app/theme";
 
 type Example = ExperimentResultDetail["example"];
 
@@ -372,8 +373,8 @@ function BeforeAfter({
           ({formatSigned(delta, deltaFormat)})
         </Box>
       </Typography>
-      <Bar value={baseline} scale={scale} color="text.disabled" />
-      <Bar value={candidate} scale={scale} color="primary.main" />
+      <Bar value={baseline} scale={scale} color={chartColors.baseline} />
+      <Bar value={candidate} scale={scale} color={chartColors.candidate} />
     </Box>
   );
 }
