@@ -1,0 +1,25 @@
+# Development override: mounts the source into the backend
+# containers and reloads the API on change.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up
+#
+# Celery does not reload: after editing task code run
+#   docker compose restart worker
+# The frontend container serves a production build; for hot
+# reload run `npm run dev` in frontend/ and stop that container.
+
+services:
+  migrate:
+    volumes:
+      - .:/app
+  api:
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    volumes:
+      - .:/app
+  dispatcher:
+    volumes:
+      - .:/app
+  worker:
+    volumes:
+      - .:/app
+      - model_cache:/models/huggingface

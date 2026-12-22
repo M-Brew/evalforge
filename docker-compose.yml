@@ -1,56 +1,150 @@
+# The complete EvalForge stack, run from built images.
+#
+#   docker compose up -d --build     build and start everything
+#   docker compose logs -f api worker dispatcher
+#   docker compose down              stop (data is kept)
+#   docker compose down -v           stop and delete ALL data
+#
+# Dashboard: http://localhost:3000   API: http://localhost:8000/docs
+# Prometheus: http://localhost:9090
+#
+# For live code reloading while developing, add the dev override:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up
+
+x-backend: &backend
+  # Every backend service builds the same Dockerfile; BuildKit
+  # shares the layers, so it is built once. (A shared `image:`
+  # name would make the parallel builds race to tag it.)
+  build: .
+  env_file:
+    - .env
+  environment: &backend-env
+    # Container addresses override the localhost ones in .env.
+    DATABASE_URL: postgresql+psycopg://evalforge:evalforge_dev@db:5432/evalforge
+    REDIS_URL: redis://redis:6379/0
+
 services:
   db:
     image: postgres:17-alpine
     container_name: evalforge-db
-
     environment:
       POSTGRES_USER: evalforge
       POSTGRES_PASSWORD: evalforge_dev
       POSTGRES_DB: evalforge
-
     ports:
       - "5432:5432"
-
     volumes:
       - evalforge_postgres_data:/var/lib/postgresql/data
-
     healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "pg_isready -U evalforge -d evalforge"
-        ]
+      test: ["CMD-SHELL", "pg_isready -U evalforge -d evalforge"]
       interval: 5s
       timeout: 5s
       retries: 10
+    restart: unless-stopped
 
-  api:
-    build: .
-
-    container_name: evalforge-api
-
-    command: >
-      sh -c "alembic upgrade head &&
-      uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
-
+  redis:
+    image: redis:7-alpine
+    container_name: evalforge-redis
+    command: redis-server --appendonly yes
     ports:
-      - "8000:8000"
-
-    env_file:
-      - .env
-
-    environment:
-      DATABASE_URL: postgresql+psycopg://evalforge:evalforge_dev@db:5432/evalforge
-      REDIS_URL: redis://redis:6379/0
-
+      - "6379:6379"
     volumes:
-      - .:/app
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
 
+  # Applies migrations once, then exits. The API, worker and
+  # dispatcher start only after it succeeds, so replicas never
+  # race to migrate the database on startup.
+  migrate:
+    <<: *backend
+    container_name: evalforge-migrate
+    command: alembic upgrade head
     depends_on:
       db:
         condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *backend
+    container_name: evalforge-api
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers
+    ports:
+      - "8000:8000"
+    # The API never talks to Redis (the dispatcher publishes), so
+    # it needs only the database.
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health/ready', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    restart: unless-stopped
+
+  # Publishes scheduled experiments from the outbox table to
+  # Redis. While Redis is down, scheduled experiments wait in
+  # PostgreSQL and are published once it is back.
+  dispatcher:
+    <<: *backend
+    container_name: evalforge-dispatcher
+    command: python -m app.outbox.dispatcher
+    environment:
+      <<: *backend-env
+      SERVICE_NAME: evalforge-dispatcher
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    <<: *backend
+    container_name: evalforge-worker
+    command: >
+      celery -A app.workers.celery_app:celery_app worker
+      --loglevel=info --concurrency=2
+    environment:
+      <<: *backend-env
+      SERVICE_NAME: evalforge-worker
+    volumes:
+      # Embedding models downloaded by the semantic-similarity
+      # evaluator, kept across rebuilds.
+      - model_cache:/models/huggingface
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    # Lets a running task finish (or reach a checkpoint) on stop.
+    stop_grace_period: 60s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # The address the browser uses to reach the API.
+        NEXT_PUBLIC_API_BASE_URL: http://localhost:8000/api/v1
+    image: evalforge-frontend:latest
+    container_name: evalforge-frontend
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
 
   prometheus:
     image: prom/prometheus:latest
@@ -62,48 +156,10 @@ services:
       - prometheus_data:/prometheus
     depends_on:
       - api
-
-  redis:
-    image: redis:7-alpine
-    container_name: evalforge-redis
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
-    command: redis-server --appendonly yes
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
-
-  worker:
-    build: .
-    container_name: evalforge-worker
-    command: >
-      celery
-      -A app.workers.celery_app:celery_app
-      worker
-      --loglevel=info
-      --concurrency=2
-    env_file:
-      - .env
-    environment:
-      DATABASE_URL: postgresql+psycopg://evalforge:evalforge_dev@db:5432/evalforge
-      REDIS_URL: redis://redis:6379/0
-    # Mounted like the api service, so both run the same code.
-    # Celery does not reload on change: restart the worker
-    # (docker compose restart worker) after editing task code.
-    volumes:
-      - .:/app
-    depends_on:
-      db:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
     restart: unless-stopped
 
 volumes:
   evalforge_postgres_data:
-  prometheus_data:
   redis_data:
+  prometheus_data:
+  model_cache:

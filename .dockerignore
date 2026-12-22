@@ -1,7 +1,23 @@
+# Keep the backend build context small and free of secrets.
+.git
 .venv
+venv
 __pycache__
 *.pyc
 .pytest_cache
-.env
-.git
+.coverage
+htmlcov
 .DS_Store
+
+# Secrets: compose passes .env to containers at runtime instead.
+.env
+.env.*
+!.env.example
+
+# The frontend has its own image (frontend/Dockerfile).
+frontend
+
+# Not needed at runtime.
+docs
+backups
+*.log
