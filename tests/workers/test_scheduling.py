@@ -1,10 +1,10 @@
 """
-POST /api/v1/experiments/{id}/run schedules a Celery task.
+POST /api/v1/experiments/{id}/run, with the service mocked.
 
-The database session is a mock and apply_async is patched, so
-these tests need neither PostgreSQL nor Redis. The atomic
-pending -> queued UPDATE is represented by its rowcount; that
-PostgreSQL enforces it under concurrency is not tested here.
+These cover the HTTP contract: status codes and error bodies. The
+scheduling transaction itself (status change plus outbox event,
+the active-experiment limit, ownership) is tested against
+PostgreSQL in tests/integration/test_outbox.py.
 """
 
 import uuid
@@ -12,30 +12,25 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from opentelemetry.sdk.trace import TracerProvider
 
 from app.db.session import get_db
 from app.main import app
-from app.models.entities import Experiment
+from app.services.experiment_service import (
+    ActiveExperimentLimitError,
+    ExperimentNotFoundError,
+    ExperimentNotPendingError,
+    ScheduledExperiment,
+)
 
 
-APPLY_ASYNC = "app.api.v1.experiments.execute_experiment.apply_async"
-
-
-def make_session(*, rowcount: int, exists: bool = True) -> MagicMock:
-    session = MagicMock()
-    session.execute.return_value.rowcount = rowcount
-    session.get.return_value = Experiment() if exists else None
-    return session
+SCHEDULE = "app.api.v1.experiments.schedule_experiment"
 
 
 @pytest.fixture
-def client_for():
-    def build(session):
-        app.dependency_overrides[get_db] = lambda: session
-        return TestClient(app)
+def client(authenticated):
+    app.dependency_overrides[get_db] = lambda: MagicMock()
 
-    yield build
+    yield TestClient(app)
 
     app.dependency_overrides.clear()
 
@@ -44,125 +39,80 @@ def run_url(experiment_id) -> str:
     return f"/api/v1/experiments/{experiment_id}/run"
 
 
-def statement_params(call) -> dict:
-    return call.args[0].compile().params
-
-
-def test_pending_experiment_is_scheduled(client_for):
+def test_pending_experiment_is_scheduled(client, current_user):
     experiment_id = uuid.uuid4()
-    session = make_session(rowcount=1)
+    scheduled = ScheduledExperiment(
+        experiment_id=experiment_id,
+        task_id="task-1",
+        outbox_event_id=uuid.uuid4(),
+    )
 
-    with patch(APPLY_ASYNC) as apply_async:
-        response = client_for(session).post(run_url(experiment_id))
+    with patch(SCHEDULE, return_value=scheduled) as schedule:
+        response = client.post(run_url(experiment_id))
 
     assert response.status_code == 202
-    body = response.json()
-    assert body["status"] == "queued"
-    assert body["experiment_id"] == str(experiment_id)
-
-    apply_async.assert_called_once()
-    call = apply_async.call_args
-    assert call.kwargs["task_id"] == body["task_id"]
-    assert call.kwargs["args"] == [str(experiment_id)]
-    assert "trace_context" in call.kwargs["kwargs"]
-
-    # Ownership is committed before the task is published.
-    params = statement_params(session.execute.call_args_list[0])
-    assert params["status"] == "queued"
-    assert params["celery_task_id"] == body["task_id"]
-    assert params["status_1"] == "pending"
-    session.commit.assert_called_once()
+    assert response.json() == {
+        "experiment_id": str(experiment_id),
+        "task_id": "task-1",
+        "status": "queued",
+        "message": "Experiment scheduled successfully.",
+    }
+    assert schedule.call_args.kwargs == {"owner_id": current_user.id}
 
 
-def test_experiment_that_is_not_pending_is_rejected(client_for):
-    session = make_session(rowcount=0, exists=True)
-
-    with patch(APPLY_ASYNC) as apply_async:
-        response = client_for(session).post(run_url(uuid.uuid4()))
-
-    assert response.status_code == 409
-    apply_async.assert_not_called()
-    session.commit.assert_not_called()
-
-
-def test_second_request_for_the_same_experiment_is_rejected(client_for):
-    # The first request's UPDATE matches the pending row; the
-    # second finds it already queued and matches nothing.
-    session = make_session(rowcount=1)
-    session.execute.side_effect = [
-        MagicMock(rowcount=1),
-        MagicMock(rowcount=0),
-    ]
-    experiment_id = uuid.uuid4()
-    client = client_for(session)
-
-    with patch(APPLY_ASYNC) as apply_async:
-        first = client.post(run_url(experiment_id))
-        second = client.post(run_url(experiment_id))
-
-    assert first.status_code == 202
-    assert second.status_code == 409
-    apply_async.assert_called_once()
-
-
-def test_missing_experiment_returns_404(client_for):
-    session = make_session(rowcount=0, exists=False)
-
-    with patch(APPLY_ASYNC) as apply_async:
-        response = client_for(session).post(run_url(uuid.uuid4()))
-
-    assert response.status_code == 404
-    apply_async.assert_not_called()
-
-
-def test_broker_failure_returns_503_and_restores_pending(client_for):
-    session = make_session(rowcount=1)
-
-    with patch(
-        APPLY_ASYNC,
-        side_effect=ConnectionError("Redis unavailable"),
-    ):
-        response = client_for(session).post(run_url(uuid.uuid4()))
-
-    assert response.status_code == 503
-
-    queued, restored = session.execute.call_args_list
-    queued_params = statement_params(queued)
-    restored_params = statement_params(restored)
-
-    assert restored_params["status"] == "pending"
-    assert restored_params["celery_task_id"] is None
-    # Only the row this request queued is restored.
-    assert restored_params["status_1"] == "queued"
-    assert (
-        restored_params["celery_task_id_1"]
-        == queued_params["celery_task_id"]
-    )
-    assert session.commit.call_count == 2
-
-
-def test_trace_context_is_injected_from_the_active_span(client_for):
-    session = make_session(rowcount=1)
-    tracer = TracerProvider().get_tracer("test")
+def test_scheduling_never_publishes_to_the_broker(client):
+    # The API only writes the outbox; the dispatcher publishes.
+    scheduled = ScheduledExperiment(uuid.uuid4(), "task-1", uuid.uuid4())
 
     with (
-        patch("app.api.v1.experiments.tracer", tracer),
-        patch(APPLY_ASYNC) as apply_async,
+        patch(SCHEDULE, return_value=scheduled),
+        patch(
+            "app.workers.celery_app.celery_app.send_task"
+        ) as send_task,
     ):
-        client_for(session).post(run_url(uuid.uuid4()))
+        client.post(run_url(uuid.uuid4()))
 
-    trace_context = apply_async.call_args.kwargs["kwargs"][
-        "trace_context"
-    ]
-    assert trace_context["traceparent"].startswith("00-")
+    send_task.assert_not_called()
 
 
-def test_progress_for_missing_experiment_returns_404(client_for):
-    session = MagicMock()
-    session.scalar.return_value = None
+@pytest.mark.parametrize(
+    "error, status, code",
+    [
+        (
+            ExperimentNotFoundError("Experiment not found."),
+            404,
+            "EXPERIMENT_NOT_FOUND",
+        ),
+        (
+            ExperimentNotPendingError("Only pending experiments can be scheduled."),
+            409,
+            "EXPERIMENT_NOT_PENDING",
+        ),
+        (
+            ActiveExperimentLimitError("Too many."),
+            429,
+            "ACTIVE_EXPERIMENT_LIMIT",
+        ),
+    ],
+)
+def test_scheduling_errors(client, error, status, code):
+    with patch(SCHEDULE, side_effect=error):
+        response = client.post(run_url(uuid.uuid4()))
 
-    response = client_for(session).get(
-        f"/api/v1/experiments/{uuid.uuid4()}/progress"
-    )
+    assert response.status_code == status
+    assert response.json() == {
+        "error": {"code": code, "message": error.message},
+    }
+
+
+def test_progress_for_missing_experiment_returns_404(client):
+    with patch(
+        "app.api.v1.experiments.get_experiment",
+        side_effect=ExperimentNotFoundError("Experiment not found."),
+    ):
+        response = client.get(
+            f"/api/v1/experiments/{uuid.uuid4()}/progress"
+        )
 
     assert response.status_code == 404
+    assert response.json()["error"]["code"] == "EXPERIMENT_NOT_FOUND"

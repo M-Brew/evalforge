@@ -1,3 +1,4 @@
+import logging
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -6,32 +7,41 @@ from uuid import UUID
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.adapters.base import ModelAdapter, ModelRequest
+from app.adapters.base import ModelAdapter, ModelRequest, ModelResponse
+from app.core.config import settings
 from app.experiments.evaluation_bridge import (
     ExperimentEvaluationBridge,
 )
+from app.experiments.execution_store import (
+    ExecutionStore,
+    Lease,
+    LeaseLostError,
+    PostgresExecutionStore,
+)
 from app.experiments.prompt_renderer import PromptRenderer
+from app.observability.metrics import (
+    EVALUATOR_FAILURES,
+    EXAMPLE_RESULTS,
+    EXPERIMENTS,
+)
 from app.observability.tracing import get_tracer
 from app.models.entities import (
     Dataset,
     DatasetExample,
     DatasetVersion,
-    EvaluationResult,
     Experiment,
-    ExperimentResult,
 )
 
 
-tracer = get_tracer(__name__)
+logger = logging.getLogger(__name__)
 
-# A result in one of these states is never executed again.
-# Failed examples are terminal for this first implementation:
-# retrying an unknown failure silently could repeat a
-# permanent error (for example, a prompt-rendering error).
-TERMINAL_RESULT_STATUSES = frozenset({"completed", "failed"})
+tracer = get_tracer(__name__)
 
 # Experiment states a worker may act on.
 EXECUTABLE_STATUSES = frozenset({"queued", "running"})
+
+# Experiment states after which there is nothing left to do.
+FINISHED_STATUSES = frozenset({"completed", "completed_with_errors", "failed"})
 
 
 class ExperimentExecutionError(Exception):
@@ -40,6 +50,38 @@ class ExperimentExecutionError(Exception):
 
 class ExperimentClaimError(ExperimentExecutionError):
     """The task may not execute this experiment."""
+
+
+class ExperimentAlreadyFinishedError(ExperimentClaimError):
+    """
+    The experiment finished, for example in another delivery of
+    the same task. Nothing to do; not an error for the task.
+    """
+
+
+class PromptTooLargeError(ExperimentExecutionError):
+    pass
+
+
+class ExamplesStillLeasedError(ExperimentExecutionError):
+    """
+    Some examples are held by another worker (or by one that
+    died and whose lease has not yet expired), so the experiment
+    cannot be finalized yet. The task should run again after
+    ``retry_after_seconds``.
+    """
+
+    def __init__(self, unfinished: int, retry_after_seconds: float):
+        super().__init__(
+            f"{unfinished} example(s) are still being executed."
+        )
+        self.unfinished = unfinished
+        self.retry_after_seconds = retry_after_seconds
+
+
+def is_evaluator_failure(outcome: dict[str, Any]) -> bool:
+    details = outcome.get("details") or {}
+    return bool(details.get("evaluation_failed"))
 
 
 class ExperimentRunner:
@@ -51,12 +93,25 @@ class ExperimentRunner:
         model_adapter: ModelAdapter,
         evaluation_bridge: ExperimentEvaluationBridge,
         prompt_renderer: PromptRenderer | None = None,
+        store: ExecutionStore | None = None,
+        max_example_attempts: int | None = None,
+        max_prompt_characters: int | None = None,
     ):
         self.db = db
         self.model_adapter = model_adapter
         self.evaluation_bridge = evaluation_bridge
         self.prompt_renderer = (
             prompt_renderer or PromptRenderer()
+        )
+        self.store = store or PostgresExecutionStore(
+            db,
+            lease_seconds=settings.example_lease_seconds,
+        )
+        self.max_example_attempts = (
+            max_example_attempts or settings.max_example_attempts
+        )
+        self.max_prompt_characters = (
+            max_prompt_characters or settings.max_prompt_characters
         )
 
     def run(
@@ -67,15 +122,17 @@ class ExperimentRunner:
         """
         Execute or resume an experiment owned by ``task_id``.
 
-        Safe to call again with the same task ID after an
-        interruption: examples with a terminal result are
-        skipped, and an example whose model output was saved
-        but not yet evaluated reuses that output.
+        Safe to run more than once, and concurrently, for the same
+        task: each example is executed only by the worker holding
+        its lease, finished examples are skipped, and an example
+        whose model output was saved is evaluated again without
+        calling the model.
 
-        Unexpected errors (for example, a lost database
-        connection) are raised without changing the
-        experiment's status, so the caller can decide whether
-        to retry or to mark it failed.
+        Raises ExamplesStillLeasedError if another worker still
+        holds some examples. Unexpected errors (for example, a
+        lost database connection) are raised without changing the
+        experiment's status, so the caller can decide whether to
+        retry or to mark it failed.
         """
 
         try:
@@ -98,41 +155,26 @@ class ExperimentRunner:
                 for item in evaluator_entries
             }
 
-            results_by_example = self._load_results(experiment)
-
             for example in examples:
-                existing_result = results_by_example.get(example.id)
+                self._process(
+                    experiment=experiment,
+                    example=example,
+                    evaluator_names=evaluator_names,
+                    evaluator_configs=evaluator_configs,
+                )
 
-                if (
-                    existing_result is not None
-                    and existing_result.status
-                    in TERMINAL_RESULT_STATUSES
-                ):
-                    continue
+            outcome = self.store.finalize(experiment.id, task_id)
 
-                try:
-                    self._execute_example(
-                        experiment=experiment,
-                        example=example,
-                        evaluator_names=evaluator_names,
-                        evaluator_configs=evaluator_configs,
-                        existing_result=existing_result,
-                        results_by_example=results_by_example,
-                    )
+            if outcome.status is None:
+                raise ExamplesStillLeasedError(
+                    outcome.unfinished_examples,
+                    outcome.retry_after_seconds,
+                )
 
-                except Exception as exc:
-                    self.db.rollback()
+            self.db.refresh(experiment)
 
-                    self._persist_failed_result(
-                        experiment=experiment,
-                        example=example,
-                        error=str(exc),
-                        existing_result=results_by_example.get(
-                            example.id
-                        ),
-                    )
-
-            self._finalize(experiment)
+            if experiment.status in FINISHED_STATUSES:
+                EXPERIMENTS.labels(status=experiment.status).inc()
 
             return {
                 "experiment_id": str(experiment.id),
@@ -146,6 +188,86 @@ class ExperimentRunner:
         except Exception:
             self.db.rollback()
             raise
+
+    def _process(
+        self,
+        *,
+        experiment: Experiment,
+        example: DatasetExample,
+        evaluator_names: list[str],
+        evaluator_configs: dict[str, dict[str, Any]],
+    ) -> None:
+        """Execute one example if this worker can lease it."""
+
+        lease = self.store.acquire(experiment.id, example.id)
+
+        if lease is None:
+            # Finished, or another worker is executing it.
+            return
+
+        log_extra = {
+            "experiment_id": str(experiment.id),
+            "dataset_example_id": str(example.id),
+            "attempt": lease.attempt_count,
+        }
+
+        if lease.attempt_count > self.max_example_attempts:
+            # Every earlier attempt ended with its worker dying
+            # while holding the example. Stop, rather than risk
+            # paying for the same failing call indefinitely.
+            logger.error("Example exceeded its attempts", extra=log_extra)
+
+            self._fail(
+                experiment,
+                lease,
+                f"The example was started "
+                f"{lease.attempt_count - 1} times without finishing "
+                f"(the worker stopped each time). It was not "
+                f"retried again.",
+            )
+            return
+
+        if lease.attempt_count > 1:
+            logger.warning(
+                "Resuming an example a previous worker did not finish",
+                extra={**log_extra, "output_saved": lease.model_completed},
+            )
+
+        try:
+            self._execute_example(
+                experiment=experiment,
+                example=example,
+                lease=lease,
+                evaluator_names=evaluator_names,
+                evaluator_configs=evaluator_configs,
+            )
+
+        except LeaseLostError:
+            # Another worker took the example over after our
+            # lease expired; its result stands.
+            self.db.rollback()
+            logger.warning("Example lease lost", extra=log_extra)
+
+        except Exception as exc:
+            self.db.rollback()
+            self._fail(experiment, lease, str(exc) or type(exc).__name__)
+
+    def _fail(
+        self,
+        experiment: Experiment,
+        lease: Lease,
+        error: str,
+    ) -> None:
+        try:
+            self.store.fail(
+                lease,
+                experiment_id=experiment.id,
+                error=error,
+            )
+            EXAMPLE_RESULTS.labels(status="failed").inc()
+
+        except LeaseLostError:
+            self.db.rollback()
 
     def _claim(
         self,
@@ -173,6 +295,12 @@ class ExperimentRunner:
         if experiment.celery_task_id != task_id:
             raise ExperimentClaimError(
                 "Task does not own this experiment."
+            )
+
+        if experiment.status in FINISHED_STATUSES:
+            raise ExperimentAlreadyFinishedError(
+                f"Experiment cannot execute from status "
+                f"'{experiment.status}'."
             )
 
         if experiment.status not in EXECUTABLE_STATUSES:
@@ -238,39 +366,24 @@ class ExperimentRunner:
 
         return examples
 
-    def _load_results(
-        self,
-        experiment: Experiment,
-    ) -> dict[UUID, ExperimentResult]:
-        """Results persisted by an earlier attempt of this task."""
-
-        results = self.db.scalars(
-            select(ExperimentResult).where(
-                ExperimentResult.experiment_id == experiment.id
-            )
-        ).all()
-
-        return {
-            result.dataset_example_id: result
-            for result in results
-        }
-
     def _execute_example(
         self,
         *,
         experiment: Experiment,
         example: DatasetExample,
+        lease: Lease,
         evaluator_names: list[str],
         evaluator_configs: dict[str, dict[str, Any]],
-        existing_result: ExperimentResult | None = None,
-        results_by_example: dict[UUID, ExperimentResult] | None = None,
     ) -> None:
         """
-        Execute one example and persist its terminal result.
+        Execute one leased example and persist its terminal
+        result.
 
-        ``existing_result`` is a non-terminal result saved by an
-        interrupted attempt: its model output is reused, so the
-        model is not called again for that example.
+        The sequence is: render the prompt, call the model, save
+        the output and usage, run the evaluators, save their
+        results and mark the example complete. A lease whose
+        output was saved by an earlier attempt skips straight to
+        evaluation, so the model is not called again.
         """
 
         with tracer.start_as_current_span(
@@ -289,24 +402,40 @@ class ExperimentRunner:
 
             example_span.set_attribute(
                 "example.resumed",
-                existing_result is not None,
+                lease.model_completed,
             )
 
-            if existing_result is not None:
-                result = existing_result
-                generated_output = result.generated_output
+            example_span.set_attribute(
+                "example.attempt",
+                lease.attempt_count,
+            )
+
+            if lease.model_completed:
+                generated_output = lease.generated_output or ""
 
             else:
-                result = self._generate(
+                response, latency_ms = self._generate(
                     experiment=experiment,
                     example=example,
                 )
-                generated_output = result.generated_output
+                generated_output = response.output
 
-                if results_by_example is not None:
-                    results_by_example[example.id] = result
+                # Checkpoint: if evaluation fails or the worker is
+                # interrupted, the output is kept and a resumed
+                # task evaluates it instead of paying for another
+                # model call.
+                self.store.save_output(
+                    lease,
+                    output=response.output,
+                    latency_ms=latency_ms,
+                    input_tokens=response.input_tokens,
+                    output_tokens=response.output_tokens,
+                    estimated_cost=response.estimated_cost,
+                )
 
-            # 3. Evaluate the response.
+            # Evaluate the response. A failing evaluator is
+            # recorded as its outcome, not raised; only a problem
+            # with the evaluator configuration raises.
             with tracer.start_as_current_span("evaluation.run"):
                 outcomes = self.evaluation_bridge.evaluate(
                     dataset_input=example.input,
@@ -317,33 +446,45 @@ class ExperimentRunner:
                     evaluator_configs=evaluator_configs,
                 )
 
-            # 4. Persist the evaluation results, the terminal
-            # result status and the progress counters in one
-            # transaction.
-            for outcome in outcomes:
-                evaluation_result = EvaluationResult(
-                    experiment_result_id=result.id,
-                    evaluator_name=outcome["evaluator_name"],
-                    score=outcome.get("score"),
-                    passed=outcome.get("passed"),
-                    explanation=outcome.get("explanation"),
-                    details=outcome.get("details"),
-                )
+            failed_evaluators = [
+                outcome["evaluator_name"]
+                for outcome in outcomes
+                if is_evaluator_failure(outcome)
+            ]
 
-                self.db.add(evaluation_result)
+            for name in failed_evaluators:
+                EVALUATOR_FAILURES.labels(evaluator=name).inc()
 
-            result.status = "completed"
-            self._count_processed(experiment, succeeded=True)
+            # The model output is valid even if an evaluator
+            # failed, so the example is completed, with the
+            # evaluation marked as having errors.
+            evaluation_status = (
+                "completed_with_errors"
+                if failed_evaluators
+                else "completed"
+            )
 
-            self.db.commit()
+            example_span.set_attribute(
+                "evaluation.status",
+                evaluation_status,
+            )
+
+            self.store.complete(
+                lease,
+                experiment_id=experiment.id,
+                outcomes=outcomes,
+                evaluation_status=evaluation_status,
+            )
+
+            EXAMPLE_RESULTS.labels(status="completed").inc()
 
     def _generate(
         self,
         *,
         experiment: Experiment,
         example: DatasetExample,
-    ) -> ExperimentResult:
-        """Render the prompt, call the model and save the output."""
+    ) -> tuple[ModelResponse, int]:
+        """Render the prompt and call the model."""
 
         # 1. Render the prompt.
         #
@@ -355,6 +496,12 @@ class ExperimentRunner:
             prompt = self.prompt_renderer.render(
                 template=experiment.prompt_template,
                 variables=example.input,
+            )
+
+        if len(prompt) > self.max_prompt_characters:
+            raise PromptTooLargeError(
+                f"The rendered prompt has {len(prompt)} characters; "
+                f"the limit is {self.max_prompt_characters}."
             )
 
         request = ModelRequest(
@@ -374,98 +521,7 @@ class ExperimentRunner:
                 (time.perf_counter() - start_time) * 1000
             )
 
-        # The output is saved before evaluation, as a
-        # checkpoint: if evaluation fails or the worker is
-        # interrupted, a resumed task evaluates this output
-        # instead of paying for another model call.
-        result = ExperimentResult(
-            experiment_id=experiment.id,
-            dataset_example_id=example.id,
-            generated_output=response.output,
-            status="running",
-            latency_ms=latency_ms,
-            input_tokens=response.input_tokens,
-            output_tokens=response.output_tokens,
-            estimated_cost=response.estimated_cost,
-            error=None,
-        )
-
-        self.db.add(result)
-        self.db.commit()
-        self.db.refresh(result)
-
-        return result
-
-    def _persist_failed_result(
-        self,
-        *,
-        experiment: Experiment,
-        example: DatasetExample,
-        error: str,
-        existing_result: ExperimentResult | None = None,
-    ) -> None:
-
-        if existing_result is not None:
-            existing_result.status = "failed"
-            existing_result.error = error[:4000]
-        else:
-            failed_result = ExperimentResult(
-                experiment_id=experiment.id,
-                dataset_example_id=example.id,
-                generated_output=None,
-                status="failed",
-                latency_ms=None,
-                input_tokens=None,
-                output_tokens=None,
-                estimated_cost=None,
-                error=error[:4000],
-            )
-
-            self.db.add(failed_result)
-
-        self._count_processed(experiment, succeeded=False)
-
-        self.db.commit()
-
-    @staticmethod
-    def _count_processed(
-        experiment: Experiment,
-        *,
-        succeeded: bool,
-    ) -> None:
-        """
-        Advance the progress counters.
-
-        Called just before the commit that persists the
-        example's terminal result, so the counters and the
-        results are always committed together.
-        """
-
-        experiment.processed_examples = (
-            (experiment.processed_examples or 0) + 1
-        )
-
-        if succeeded:
-            experiment.successful_examples = (
-                (experiment.successful_examples or 0) + 1
-            )
-        else:
-            experiment.failed_examples = (
-                (experiment.failed_examples or 0) + 1
-            )
-
-    def _finalize(self, experiment: Experiment) -> None:
-
-        if experiment.failed_examples == 0:
-            experiment.status = "completed"
-        elif experiment.successful_examples > 0:
-            experiment.status = "completed_with_errors"
-        else:
-            experiment.status = "failed"
-
-        experiment.completed_at = datetime.now(timezone.utc)
-
-        self.db.commit()
+        return response, latency_ms
 
 
 def mark_experiment_failed(

@@ -20,13 +20,72 @@ from sqlalchemy import Index
 from app.db.base import Base
 
 
-class Project(Base):
-    __tablename__ = "projects"
+class User(Base):
+    __tablename__ = "users"
 
     id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
+    )
+
+    # Stored lower-cased, so lookups are case-insensitive.
+    email: Mapped[str] = mapped_column(
+        String(255),
+        unique=True,
+        index=True,
+        nullable=False,
+    )
+
+    password_hash: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+    )
+
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default="true",
+        nullable=False,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    projects: Mapped[list["Project"]] = relationship(
+        back_populates="owner",
+    )
+
+
+class Project(Base):
+    __tablename__ = "projects"
+
+    # Slugs are unique per owner, so one user's slug neither
+    # blocks nor reveals another user's project.
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_id",
+            "slug",
+            name="uq_projects_owner_slug",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+
+    # Every project belongs to one user. Shared workspaces would
+    # add a separate membership table rather than change this.
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
     )
 
     name: Mapped[str] = mapped_column(
@@ -36,7 +95,6 @@ class Project(Base):
 
     slug: Mapped[str] = mapped_column(
         String(180),
-        unique=True,
         nullable=False,
         index=True,
     )
@@ -57,6 +115,10 @@ class Project(Base):
         server_default=func.now(),
         onupdate=func.now(),
         nullable=False,
+    )
+
+    owner: Mapped["User"] = relationship(
+        back_populates="projects",
     )
 
     datasets: Mapped[list["Dataset"]] = relationship(
@@ -425,6 +487,53 @@ class ExperimentResult(Base):
         nullable=True,
     )
 
+    # "completed", or "completed_with_errors" when one or more
+    # evaluators failed. Null until the example is evaluated. An
+    # evaluator failure does not fail the example: the model's
+    # output is valid and kept.
+    evaluation_status: Mapped[str | None] = mapped_column(
+        String(30),
+        nullable=True,
+    )
+
+    # --- Execution lease ------------------------------------------
+    #
+    # A worker must hold the lease to execute the example. It is
+    # taken atomically (see app.experiments.leases), so two
+    # workers can never execute the same example at once.
+
+    lease_token: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    # Times a worker has started the example. More than one
+    # means a worker died holding it, and the model may have
+    # been called (and billed) more than once.
+    attempt_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+
+    execution_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    # Set when the model output is saved. A result with this set
+    # is evaluated again on resume without calling the model.
+    model_completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -491,4 +600,81 @@ class EvaluationResult(Base):
 
     experiment_result: Mapped["ExperimentResult"] = relationship(
         back_populates="evaluations",
+    )
+
+
+class OutboxEvent(Base):
+    """
+    A message to publish to the task queue, written in the same
+    transaction as the state change that requires it.
+
+    The dispatcher (app.outbox.dispatcher) publishes pending
+    events. If the broker is down, events wait here instead of
+    being lost, so PostgreSQL stays the record of what must run.
+    """
+
+    __tablename__ = "outbox_events"
+
+    __table_args__ = (
+        Index(
+            "ix_outbox_events_status_available_at",
+            "status",
+            "available_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+
+    event_type: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False,
+    )
+
+    payload: Mapped[dict] = mapped_column(
+        JSONB,
+        nullable=False,
+    )
+
+    # pending -> published, or pending -> failed after
+    # outbox_max_attempts publish failures.
+    status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="pending",
+        server_default="pending",
+    )
+
+    attempts: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+
+    last_error: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    # Not published before this time; pushed back after each
+    # failed attempt.
+    available_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    published_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
     )

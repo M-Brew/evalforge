@@ -4,7 +4,10 @@ from uuid import UUID
 
 from sqlalchemy import select, func
 
+from app.core.exceptions import NotFoundError, ValidationError
+
 from app.models.entities import (
+    Project,
     Experiment,
     ExperimentResult,
     EvaluationResult,
@@ -31,14 +34,26 @@ from app.analytics.operational_regression import (
     detect_operational_regressions,
 )
 
-class ComparisonError(Exception):
-    pass
+class ComparisonError(ValidationError):
+    """The experiments cannot be compared (422)."""
+
+    code = "INVALID_COMPARISON"
+
+
+class ComparisonExperimentNotFoundError(NotFoundError):
+    code = "EXPERIMENT_NOT_FOUND"
 
 
 class ComparisonService:
+    """
+    Compares two experiments. With ``owner_id`` set, both must
+    belong to that user's projects; otherwise they are reported
+    as not found.
+    """
 
-    def __init__(self, db):
+    def __init__(self, db, owner_id: UUID | None = None):
         self.db = db
+        self.owner_id = owner_id
 
     def compare(
         self,
@@ -127,11 +142,17 @@ class ComparisonService:
         )
 
     def _get_experiment(self, experiment_id):
-        return self.db.execute(
-            select(Experiment).where(
-                Experiment.id == experiment_id
-            )
-        ).scalar_one_or_none()
+        statement = select(Experiment).where(
+            Experiment.id == experiment_id
+        )
+
+        if self.owner_id is not None:
+            statement = statement.join(
+                Project,
+                Experiment.project_id == Project.id,
+            ).where(Project.owner_id == self.owner_id)
+
+        return self.db.execute(statement).scalar_one_or_none()
 
     def _validate_experiments(
         self,
@@ -139,7 +160,7 @@ class ComparisonService:
         candidate,
     ):
         if baseline is None or candidate is None:
-            raise ComparisonError(
+            raise ComparisonExperimentNotFoundError(
                 "One or both experiments were not found."
             )
 

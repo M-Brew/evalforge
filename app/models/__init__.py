@@ -1,4 +1,5 @@
 from app.models.entities import (
+    User,
     Project,
     Dataset,
     DatasetVersion,
@@ -6,9 +7,11 @@ from app.models.entities import (
     Experiment,
     ExperimentResult,
     EvaluationResult,
+    OutboxEvent,
 )
 
 __all__ = [
+    "User",
     "Project",
     "Dataset",
     "DatasetVersion",
@@ -16,4 +19,5 @@ __all__ = [
     "Experiment",
     "ExperimentResult",
     "EvaluationResult",
+    "OutboxEvent",
 ]

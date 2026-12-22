@@ -4,6 +4,12 @@ from celery.signals import worker_process_init
 from app.core.config import settings
 
 
+# Task names, shared by the task definitions and by publishers
+# (the outbox dispatcher) that send tasks by name without
+# importing the worker code.
+EXECUTE_EXPERIMENT_TASK = "evalforge.execute_experiment"
+
+
 celery_app = Celery(
     "evalforge",
     broker=settings.redis_url,

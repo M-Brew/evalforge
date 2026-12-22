@@ -27,6 +27,7 @@ from app.models.entities import (
     Experiment,
     ExperimentResult,
     Project,
+    User,
 )
 from app.services.experiment_service import (
     ExperimentNotFoundError,
@@ -39,7 +40,7 @@ NOW = datetime.now(timezone.utc)
 
 
 @pytest.fixture
-def client():
+def client(authenticated):
     app.dependency_overrides[get_db] = lambda: MagicMock()
 
     yield TestClient(app)
@@ -145,12 +146,27 @@ def db():
         engine.dispose()
 
 
-def make_experiment(db):
+@pytest.fixture
+def owner(db) -> User:
+    user = User(
+        email=f"detail-{uuid.uuid4().hex[:10]}@example.com",
+        password_hash="unused",
+    )
+    db.add(user)
+    db.flush()
+    return user
+
+
+def make_experiment(db, owner):
     """Three examples inserted in one transaction, results written
     in a different order, evaluations stored out of config order."""
 
     tag = uuid.uuid4().hex[:10]
-    project = Project(name=f"Detail {tag}", slug=f"detail-{tag}")
+    project = Project(
+        owner_id=owner.id,
+        name=f"Detail {tag}",
+        slug=f"detail-{tag}",
+    )
     db.add(project)
     db.flush()
 
@@ -221,10 +237,12 @@ def make_experiment(db):
 
 
 @requires_db
-def test_results_follow_example_order_not_completion_order(db):
-    experiment = make_experiment(db)
+def test_results_follow_example_order_not_completion_order(db, owner):
+    experiment = make_experiment(db, owner)
 
-    rows = list_experiment_results_detailed(db, experiment.id)
+    rows = list_experiment_results_detailed(
+        db, experiment.id, owner_id=owner.id
+    )
 
     assert [example.external_id for _, example, _ in rows] == [
         "q-001",
@@ -236,10 +254,12 @@ def test_results_follow_example_order_not_completion_order(db):
 
 
 @requires_db
-def test_evaluations_follow_evaluator_config_order(db):
-    experiment = make_experiment(db)
+def test_evaluations_follow_evaluator_config_order(db, owner):
+    experiment = make_experiment(db, owner)
 
-    rows = list_experiment_results_detailed(db, experiment.id)
+    rows = list_experiment_results_detailed(
+        db, experiment.id, owner_id=owner.id
+    )
 
     for _, _, evaluations in rows:
         assert [e.evaluator_name for e in evaluations] == [
@@ -249,10 +269,11 @@ def test_evaluations_follow_evaluator_config_order(db):
 
 
 @requires_db
-def test_query_count_does_not_grow_with_results(db):
+def test_query_count_does_not_grow_with_results(db, owner):
     # Read the ID first: make_experiment expires the instance, so
     # touching it would issue a reload that this test would count.
-    experiment_id = make_experiment(db).id
+    experiment_id = make_experiment(db, owner).id
+    owner_id = owner.id
     statements = []
 
     def count(_conn, _cursor, statement, *_args):
@@ -260,7 +281,9 @@ def test_query_count_does_not_grow_with_results(db):
 
     event.listen(db.bind, "before_cursor_execute", count)
     try:
-        list_experiment_results_detailed(db, experiment_id)
+        list_experiment_results_detailed(
+            db, experiment_id, owner_id=owner_id
+        )
     finally:
         event.remove(db.bind, "before_cursor_execute", count)
 
@@ -269,6 +292,21 @@ def test_query_count_does_not_grow_with_results(db):
 
 
 @requires_db
-def test_unknown_experiment_raises(db):
+def test_unknown_experiment_raises(db, owner):
     with pytest.raises(ExperimentNotFoundError):
-        list_experiment_results_detailed(db, uuid.uuid4())
+        list_experiment_results_detailed(
+            db, uuid.uuid4(), owner_id=owner.id
+        )
+
+
+@requires_db
+def test_another_users_experiment_is_not_found(db, owner):
+    experiment = make_experiment(db, owner)
+    stranger = User(email=f"s-{uuid.uuid4().hex[:8]}@example.com", password_hash="x")
+    db.add(stranger)
+    db.flush()
+
+    with pytest.raises(ExperimentNotFoundError):
+        list_experiment_results_detailed(
+            db, experiment.id, owner_id=stranger.id
+        )

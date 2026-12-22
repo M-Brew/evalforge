@@ -110,6 +110,13 @@ export type ExperimentResult = {
   output_tokens: number | null;
   estimated_cost: number | null;
   error: string | null;
+  /**
+   * "completed_with_errors" when an evaluator failed but the
+   * model output is valid; null until evaluated.
+   */
+  evaluation_status?: string | null;
+  /** More than 1 means a worker stopped mid-example and it was retried. */
+  attempt_count?: number;
   created_at: string;
 };
 
@@ -213,4 +220,11 @@ export type ExperimentComparison = {
     improvements: RegressionItem[];
     operational_regressions: OperationalRegressionItem[];
   };
+};
+
+export type User = {
+  id: string;
+  email: string;
+  is_active: boolean;
+  created_at: string;
 };

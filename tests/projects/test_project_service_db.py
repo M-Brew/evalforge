@@ -32,6 +32,7 @@ from app.models.entities import (
     Experiment,
     ExperimentResult,
     Project,
+    User,
 )
 from app.schemas.projects import ProjectCreate, ProjectUpdate
 from app.services.project_service import (
@@ -85,8 +86,23 @@ def tag():
     return uuid.uuid4().hex[:10]
 
 
-def new_project(db, name, **kwargs) -> Project:
-    return create_project(db, ProjectCreate(name=name, **kwargs))
+@pytest.fixture
+def owner(db) -> User:
+    user = User(
+        email=f"owner-{uuid.uuid4().hex[:10]}@example.com",
+        password_hash="unused",
+    )
+    db.add(user)
+    db.flush()
+    return user
+
+
+def new_project(db, owner, name, **kwargs) -> Project:
+    return create_project(
+        db,
+        ProjectCreate(name=name, **kwargs),
+        owner_id=owner.id,
+    )
 
 
 def populate(db, project, *, experiment_statuses=("completed",)):
@@ -200,18 +216,18 @@ def rows_for(db, project_id) -> dict[str, int]:
 # --- Create and slugs ------------------------------------------------
 
 
-def test_create_generates_slug_from_name(db, tag):
-    project = new_project(db, f"Telecom Support {tag}")
+def test_create_generates_slug_from_name(db, owner, tag):
+    project = new_project(db, owner, f"Telecom Support {tag}")
 
     assert project.slug == f"telecom-support-{tag}"
     assert project.created_at is not None
     assert project.updated_at is not None
 
 
-def test_generated_slug_gets_a_suffix_when_taken(db, tag):
-    first = new_project(db, f"Support {tag}")
-    second = new_project(db, f"Support {tag}")
-    third = new_project(db, f"support  {tag}!")
+def test_generated_slug_gets_a_suffix_when_taken(db, owner, tag):
+    first = new_project(db, owner, f"Support {tag}")
+    second = new_project(db, owner, f"Support {tag}")
+    third = new_project(db, owner, f"support  {tag}!")
 
     assert [first.slug, second.slug, third.slug] == [
         f"support-{tag}",
@@ -220,15 +236,15 @@ def test_generated_slug_gets_a_suffix_when_taken(db, tag):
     ]
 
 
-def test_explicit_slug_that_is_taken_is_rejected(db, tag):
-    new_project(db, "One", slug=f"slug-{tag}")
+def test_explicit_slug_that_is_taken_is_rejected(db, owner, tag):
+    new_project(db, owner, "One", slug=f"slug-{tag}")
 
     with pytest.raises(ProjectSlugConflictError):
-        new_project(db, "Two", slug=f"slug-{tag}")
+        new_project(db, owner, "Two", slug=f"slug-{tag}")
 
 
-def test_name_without_ascii_characters_gets_default_slug(db):
-    project = new_project(db, "日本語")
+def test_name_without_ascii_characters_gets_default_slug(db, owner):
+    project = new_project(db, owner, "日本語")
 
     assert project.slug.startswith("project")
 
@@ -236,32 +252,33 @@ def test_name_without_ascii_characters_gets_default_slug(db):
 # --- Read ------------------------------------------------------------
 
 
-def test_get_by_id_and_slug(db, tag):
-    project = new_project(db, f"Lookup {tag}")
+def test_get_by_id_and_slug(db, owner, tag):
+    project = new_project(db, owner, f"Lookup {tag}")
 
-    assert get_project(db, project.id).id == project.id
-    assert get_project_by_slug(db, project.slug).id == project.id
-
-    with pytest.raises(ProjectNotFoundError):
-        get_project(db, uuid.uuid4())
+    assert get_project(db, project.id, owner_id=owner.id).id == project.id
+    assert get_project_by_slug(db, project.slug, owner_id=owner.id).id == project.id
 
     with pytest.raises(ProjectNotFoundError):
-        get_project_by_slug(db, f"missing-{tag}")
+        get_project(db, uuid.uuid4(), owner_id=owner.id)
+
+    with pytest.raises(ProjectNotFoundError):
+        get_project_by_slug(db, f"missing-{tag}", owner_id=owner.id)
 
 
-def test_list_searches_and_pages(db, tag):
+def test_list_searches_and_pages(db, owner, tag):
     for i in range(5):
-        new_project(db, f"Search {tag} {i}")
+        new_project(db, owner, f"Search {tag} {i}")
 
-    new_project(db, f"Other {uuid.uuid4().hex}")
+    new_project(db, owner, f"Other {uuid.uuid4().hex}")
 
     projects, total = list_projects(
         db,
+        owner_id=owner.id,
         search=tag.upper(),
         limit=2,
         offset=0,
     )
-    rest, _ = list_projects(db, search=tag, limit=10, offset=2)
+    rest, _ = list_projects(db, search=tag, limit=10, offset=2, owner_id=owner.id)
 
     assert total == 5
     assert len(projects) == 2
@@ -269,11 +286,11 @@ def test_list_searches_and_pages(db, tag):
     assert {p.id for p in projects}.isdisjoint({p.id for p in rest})
 
 
-def test_search_wildcards_match_literally(db, tag):
-    new_project(db, f"100% {tag}")
-    new_project(db, f"100 {tag}")
+def test_search_wildcards_match_literally(db, owner, tag):
+    new_project(db, owner, f"100% {tag}")
+    new_project(db, owner, f"100 {tag}")
 
-    projects, total = list_projects(db, search=f"100% {tag}")
+    projects, total = list_projects(db, search=f"100% {tag}", owner_id=owner.id)
 
     assert total == 1
     assert projects[0].name == f"100% {tag}"
@@ -282,50 +299,55 @@ def test_search_wildcards_match_literally(db, tag):
 # --- Update ----------------------------------------------------------
 
 
-def test_rename_keeps_slug(db, tag):
-    project = new_project(db, f"Before {tag}")
+def test_rename_keeps_slug(db, owner, tag):
+    project = new_project(db, owner, f"Before {tag}")
     slug = project.slug
 
     updated = update_project(
         db,
         project.id,
         ProjectUpdate(name=f"After {tag}"),
+        owner_id=owner.id,
     )
 
     assert updated.name == f"After {tag}"
     assert updated.slug == slug
 
 
-def test_update_slug_and_clear_description(db, tag):
-    project = new_project(db, f"P {tag}", description="text")
+def test_update_slug_and_clear_description(db, owner, tag):
+    project = new_project(db, owner, f"P {tag}", description="text")
 
     updated = update_project(
         db,
         project.id,
         ProjectUpdate(slug=f"new-{tag}", description=None),
+        owner_id=owner.id,
     )
 
     assert updated.slug == f"new-{tag}"
     assert updated.description is None
 
 
-def test_update_to_taken_slug_is_rejected(db, tag):
-    new_project(db, "One", slug=f"one-{tag}")
-    two = new_project(db, "Two", slug=f"two-{tag}")
+def test_update_to_taken_slug_is_rejected(db, owner, tag):
+    new_project(db, owner, "One", slug=f"one-{tag}")
+    two = new_project(db, owner, "Two", slug=f"two-{tag}")
 
     with pytest.raises(ProjectSlugConflictError, match=f"one-{tag}"):
-        update_project(db, two.id, ProjectUpdate(slug=f"one-{tag}"))
+        update_project(
+            db, two.id, ProjectUpdate(slug=f"one-{tag}"), owner_id=owner.id
+        )
 
-    assert get_project(db, two.id).slug == f"two-{tag}"
+    assert get_project(db, two.id, owner_id=owner.id).slug == f"two-{tag}"
 
 
-def test_update_to_own_slug_is_allowed(db, tag):
-    project = new_project(db, "Same", slug=f"same-{tag}")
+def test_update_to_own_slug_is_allowed(db, owner, tag):
+    project = new_project(db, owner, "Same", slug=f"same-{tag}")
 
     updated = update_project(
         db,
         project.id,
         ProjectUpdate(slug=f"same-{tag}"),
+        owner_id=owner.id,
     )
 
     assert updated.slug == f"same-{tag}"
@@ -334,11 +356,11 @@ def test_update_to_own_slug_is_allowed(db, tag):
 # --- Summary ---------------------------------------------------------
 
 
-def test_summary_counts_everything_in_the_project(db, tag):
-    project = new_project(db, f"Summary {tag}")
+def test_summary_counts_everything_in_the_project(db, owner, tag):
+    project = new_project(db, owner, f"Summary {tag}")
     populate(db, project, experiment_statuses=("completed", "pending"))
 
-    summary = get_project_summary(db, project.id)
+    summary = get_project_summary(db, project.id, owner_id=owner.id)
 
     assert summary["dataset_count"] == 1
     assert summary["dataset_version_count"] == 1
@@ -354,43 +376,43 @@ def test_summary_counts_everything_in_the_project(db, tag):
 # --- Delete ----------------------------------------------------------
 
 
-def test_delete_empty_project(db, tag):
-    project = new_project(db, f"Empty {tag}")
+def test_delete_empty_project(db, owner, tag):
+    project = new_project(db, owner, f"Empty {tag}")
 
-    delete_project(db, project.id)
+    delete_project(db, project.id, owner_id=owner.id)
 
     with pytest.raises(ProjectNotFoundError):
-        get_project(db, project.id)
+        get_project(db, project.id, owner_id=owner.id)
 
 
-def test_delete_missing_project(db):
+def test_delete_missing_project(db, owner):
     with pytest.raises(ProjectNotFoundError):
-        delete_project(db, uuid.uuid4())
+        delete_project(db, uuid.uuid4(), owner_id=owner.id)
 
 
-def test_project_with_data_is_kept_without_force(db, tag):
-    project = new_project(db, f"Full {tag}")
+def test_project_with_data_is_kept_without_force(db, owner, tag):
+    project = new_project(db, owner, f"Full {tag}")
     populate(db, project)
     before = rows_for(db, project.id)
 
     with pytest.raises(ProjectNotEmptyError) as error:
-        delete_project(db, project.id)
+        delete_project(db, project.id, owner_id=owner.id)
 
     assert error.value.dataset_count == 1
     assert error.value.experiment_count == 1
     assert rows_for(db, project.id) == before
 
 
-def test_project_with_only_datasets_is_kept_without_force(db, tag):
-    project = new_project(db, f"Datasets {tag}")
+def test_project_with_only_datasets_is_kept_without_force(db, owner, tag):
+    project = new_project(db, owner, f"Datasets {tag}")
     populate(db, project, experiment_statuses=())
 
     with pytest.raises(ProjectNotEmptyError):
-        delete_project(db, project.id)
+        delete_project(db, project.id, owner_id=owner.id)
 
 
-def test_force_deletes_project_and_all_its_data(db, tag):
-    project = new_project(db, f"Full {tag}")
+def test_force_deletes_project_and_all_its_data(db, owner, tag):
+    project = new_project(db, owner, f"Full {tag}")
     populate(
         db,
         project,
@@ -411,34 +433,87 @@ def test_force_deletes_project_and_all_its_data(db, tag):
         "evaluations": 8,
     }
 
-    delete_project(db, project.id, force=True)
+    delete_project(db, project.id, force=True, owner_id=owner.id)
 
     assert set(rows_for(db, project.id).values()) == {0}
 
 
-def test_force_delete_leaves_other_projects_alone(db, tag):
-    doomed = new_project(db, f"Doomed {tag}")
-    kept = new_project(db, f"Kept {tag}")
+def test_force_delete_leaves_other_projects_alone(db, owner, tag):
+    doomed = new_project(db, owner, f"Doomed {tag}")
+    kept = new_project(db, owner, f"Kept {tag}")
     populate(db, doomed)
     populate(db, kept)
     kept_rows = rows_for(db, kept.id)
 
-    delete_project(db, doomed.id, force=True)
+    delete_project(db, doomed.id, force=True, owner_id=owner.id)
 
     assert rows_for(db, kept.id) == kept_rows
 
 
 @pytest.mark.parametrize("status", ["queued", "running"])
 @pytest.mark.parametrize("force", [False, True])
-def test_project_with_active_experiment_is_never_deleted(
-    db, tag, status, force
+def test_project_with_active_experiment_is_never_deleted(db, owner, tag, status, force
 ):
-    project = new_project(db, f"Active {tag}")
+    project = new_project(db, owner, f"Active {tag}")
     populate(db, project, experiment_statuses=("completed", status))
     before = rows_for(db, project.id)
 
     with pytest.raises(ProjectHasActiveExperimentsError) as error:
-        delete_project(db, project.id, force=force)
+        delete_project(db, project.id, force=force, owner_id=owner.id)
 
     assert error.value.active_experiment_count == 1
     assert rows_for(db, project.id) == before
+
+
+
+# --- Ownership -------------------------------------------------------
+
+
+@pytest.fixture
+def stranger(db) -> User:
+    user = User(
+        email=f"stranger-{uuid.uuid4().hex[:10]}@example.com",
+        password_hash="unused",
+    )
+    db.add(user)
+    db.flush()
+    return user
+
+
+def test_other_users_projects_are_not_found(db, owner, stranger, tag):
+    project = new_project(db, owner, f"Private {tag}")
+
+    # The same 404 as for a project that does not exist.
+    for call in (
+        lambda: get_project(db, project.id, owner_id=stranger.id),
+        lambda: get_project_by_slug(db, project.slug, owner_id=stranger.id),
+        lambda: get_project_summary(db, project.id, owner_id=stranger.id),
+        lambda: update_project(
+            db, project.id, ProjectUpdate(name="Taken"), owner_id=stranger.id
+        ),
+        lambda: delete_project(db, project.id, owner_id=stranger.id),
+    ):
+        with pytest.raises(ProjectNotFoundError):
+            call()
+
+    assert get_project(db, project.id, owner_id=owner.id).name == f"Private {tag}"
+
+
+def test_list_only_returns_the_owners_projects(db, owner, stranger, tag):
+    new_project(db, owner, f"Mine {tag}")
+    new_project(db, stranger, f"Theirs {tag}")
+
+    projects, total = list_projects(db, owner_id=owner.id, search=tag)
+
+    assert total == 1
+    assert [p.name for p in projects] == [f"Mine {tag}"]
+
+
+def test_slugs_are_unique_per_owner(db, owner, stranger, tag):
+    mine = new_project(db, owner, "Support", slug=f"support-{tag}")
+
+    # Another user's slug neither blocks nor reveals this one.
+    theirs = new_project(db, stranger, "Support", slug=f"support-{tag}")
+
+    assert mine.slug == theirs.slug
+    assert mine.owner_id != theirs.owner_id

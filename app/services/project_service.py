@@ -6,6 +6,8 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.exceptions import ConflictError
+from app.services.authorization import ProjectNotFoundError
 from app.models.entities import (
     Dataset,
     DatasetExample,
@@ -32,15 +34,11 @@ SLUG_GENERATION_ATTEMPTS = 3
 DEFAULT_SLUG = "project"
 
 
-class ProjectNotFoundError(Exception):
-    pass
+class ProjectSlugConflictError(ConflictError):
+    code = "PROJECT_SLUG_CONFLICT"
 
 
-class ProjectSlugConflictError(Exception):
-    pass
-
-
-class ProjectNotEmptyError(Exception):
+class ProjectNotEmptyError(ConflictError):
     """The project has data and the delete was not forced."""
 
     def __init__(self, *, dataset_count: int, experiment_count: int):
@@ -51,11 +49,16 @@ class ProjectNotEmptyError(Exception):
             f"Project contains {dataset_count} dataset(s) and "
             f"{experiment_count} experiment(s). Delete them first, "
             f"or delete with force=true to remove the project and "
-            f"everything in it."
+            f"everything in it.",
+            code="PROJECT_NOT_EMPTY",
+            details={
+                "dataset_count": dataset_count,
+                "experiment_count": experiment_count,
+            },
         )
 
 
-class ProjectHasActiveExperimentsError(Exception):
+class ProjectHasActiveExperimentsError(ConflictError):
     """The project has queued or running experiments."""
 
     def __init__(self, *, active_experiment_count: int):
@@ -64,7 +67,11 @@ class ProjectHasActiveExperimentsError(Exception):
         super().__init__(
             f"Project has {active_experiment_count} queued or "
             f"running experiment(s). Wait for them to finish "
-            f"before deleting the project."
+            f"before deleting the project.",
+            code="PROJECT_HAS_ACTIVE_EXPERIMENTS",
+            details={
+                "active_experiment_count": active_experiment_count,
+            },
         )
 
 
@@ -91,12 +98,16 @@ def slugify(value: str, max_length: int = SLUG_MAX_LENGTH) -> str:
     return slug[:max_length].rstrip("-")
 
 
-def _next_free_slug(db: Session, base: str) -> str:
-    """``base``, or ``base-2``, ``base-3``... whichever is free."""
+def _next_free_slug(db: Session, base: str, owner_id: UUID) -> str:
+    """
+    ``base``, or ``base-2``, ``base-3``... whichever the owner
+    has not used.
+    """
 
     taken = set(
         db.scalars(
             select(Project.slug).where(
+                Project.owner_id == owner_id,
                 or_(
                     Project.slug == base,
                     # Slugs never contain % or _, so base needs
@@ -134,9 +145,13 @@ def _ensure_slug_available(
     db: Session,
     slug: str,
     *,
+    owner_id: UUID,
     exclude_project_id: UUID | None = None,
 ) -> None:
-    statement = select(Project.id).where(Project.slug == slug)
+    statement = select(Project.id).where(
+        Project.owner_id == owner_id,
+        Project.slug == slug,
+    )
 
     if exclude_project_id is not None:
         statement = statement.where(Project.id != exclude_project_id)
@@ -150,27 +165,33 @@ def _ensure_slug_available(
 # --- Create ----------------------------------------------------------
 
 
-def create_project(db: Session, data: ProjectCreate) -> Project:
+def create_project(
+    db: Session,
+    data: ProjectCreate,
+    *,
+    owner_id: UUID,
+) -> Project:
     """
-    Create a project.
+    Create a project owned by ``owner_id``.
 
-    An explicit slug must be free. Without one, a slug is
+    An explicit slug must be free among the owner's projects
+    (slugs are unique per owner). Without one, a slug is
     generated from the name, adding a numeric suffix if needed;
     if a concurrent request takes it first, another is chosen.
     """
 
     if data.slug is not None:
-        _ensure_slug_available(db, data.slug)
+        _ensure_slug_available(db, data.slug, owner_id=owner_id)
 
-        return _insert_project(db, data, data.slug)
+        return _insert_project(db, data, data.slug, owner_id)
 
     base = _generated_slug_base(data.name)
 
     for attempt in range(SLUG_GENERATION_ATTEMPTS):
-        slug = _next_free_slug(db, base)
+        slug = _next_free_slug(db, base, owner_id)
 
         try:
-            return _insert_project(db, data, slug)
+            return _insert_project(db, data, slug, owner_id)
 
         except ProjectSlugConflictError:
             if attempt == SLUG_GENERATION_ATTEMPTS - 1:
@@ -183,8 +204,10 @@ def _insert_project(
     db: Session,
     data: ProjectCreate,
     slug: str,
+    owner_id: UUID,
 ) -> Project:
     project = Project(
+        owner_id=owner_id,
         name=data.name,
         slug=slug,
         description=data.description,
@@ -213,8 +236,24 @@ def _insert_project(
 # --- Read ------------------------------------------------------------
 
 
-def get_project(db: Session, project_id: UUID) -> Project:
-    project = db.get(Project, project_id)
+def get_project(
+    db: Session,
+    project_id: UUID,
+    *,
+    owner_id: UUID,
+) -> Project:
+    """
+    The owner's project. A project that exists but belongs to
+    someone else gives the same 404 as one that does not exist,
+    so IDs of other users' projects cannot be probed.
+    """
+
+    project = db.scalar(
+        select(Project).where(
+            Project.id == project_id,
+            Project.owner_id == owner_id,
+        )
+    )
 
     if project is None:
         raise ProjectNotFoundError("Project not found.")
@@ -222,8 +261,18 @@ def get_project(db: Session, project_id: UUID) -> Project:
     return project
 
 
-def get_project_by_slug(db: Session, slug: str) -> Project:
-    project = db.scalar(select(Project).where(Project.slug == slug))
+def get_project_by_slug(
+    db: Session,
+    slug: str,
+    *,
+    owner_id: UUID,
+) -> Project:
+    project = db.scalar(
+        select(Project).where(
+            Project.owner_id == owner_id,
+            Project.slug == slug,
+        )
+    )
 
     if project is None:
         raise ProjectNotFoundError("Project not found.")
@@ -234,6 +283,7 @@ def get_project_by_slug(db: Session, slug: str) -> Project:
 def list_projects(
     db: Session,
     *,
+    owner_id: UUID,
     search: str | None = None,
     limit: int = 50,
     offset: int = 0,
@@ -244,7 +294,7 @@ def list_projects(
     ``search`` matches the name or slug, case-insensitively.
     """
 
-    statement = select(Project)
+    statement = select(Project).where(Project.owner_id == owner_id)
 
     if search and search.strip():
         pattern = f"%{_escape_like(search.strip())}%"
@@ -281,10 +331,15 @@ def _escape_like(value: str) -> str:
     )
 
 
-def get_project_summary(db: Session, project_id: UUID) -> dict:
+def get_project_summary(
+    db: Session,
+    project_id: UUID,
+    *,
+    owner_id: UUID,
+) -> dict:
     """Counts of everything the project contains."""
 
-    project = get_project(db, project_id)
+    project = get_project(db, project_id, owner_id=owner_id)
 
     dataset_count = db.scalar(
         select(func.count(Dataset.id)).where(
@@ -338,6 +393,8 @@ def update_project(
     db: Session,
     project_id: UUID,
     data: ProjectUpdate,
+    *,
+    owner_id: UUID,
 ) -> Project:
     """
     Apply the fields that were sent.
@@ -346,7 +403,7 @@ def update_project(
     the existing slug so links to the project keep working.
     """
 
-    project = get_project(db, project_id)
+    project = get_project(db, project_id, owner_id=owner_id)
 
     changes = {
         field: value
@@ -361,6 +418,7 @@ def update_project(
         _ensure_slug_available(
             db,
             changes["slug"],
+            owner_id=owner_id,
             exclude_project_id=project_id,
         )
 
@@ -393,6 +451,7 @@ def delete_project(
     db: Session,
     project_id: UUID,
     *,
+    owner_id: UUID,
     force: bool = False,
 ) -> None:
     """
@@ -414,7 +473,10 @@ def delete_project(
     try:
         project = db.scalar(
             select(Project)
-            .where(Project.id == project_id)
+            .where(
+                Project.id == project_id,
+                Project.owner_id == owner_id,
+            )
             .with_for_update()
         )
 

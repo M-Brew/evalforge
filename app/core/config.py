@@ -1,12 +1,26 @@
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
     NoDecode,
     SettingsConfigDict,
 )
+
+
+# Used only outside production so the API starts without
+# configuration. Rejected when APP_ENV is production.
+DEVELOPMENT_JWT_SECRET = "development-only-insecure-jwt-secret-change-me"
+
+MIN_JWT_SECRET_LENGTH = 32
+
+# Values that must never be used as the production secret: the
+# development default and the .env.example placeholder.
+PLACEHOLDER_JWT_SECRETS = frozenset({
+    DEVELOPMENT_JWT_SECRET,
+    "replace-with-a-long-random-secret",
+})
 
 
 class Settings(BaseSettings):
@@ -55,6 +69,67 @@ class Settings(BaseSettings):
         "http://127.0.0.1:3000",
     ]
 
+    # --- Authentication -------------------------------------------
+
+    jwt_secret_key: str = DEVELOPMENT_JWT_SECRET
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 30
+
+    # Browsers receive the access token in an HTTP-only cookie,
+    # so page scripts cannot read it. API clients may instead
+    # send it as "Authorization: Bearer <token>".
+    auth_cookie_name: str = "evalforge_access_token"
+    # Must be true when the API is served over HTTPS.
+    auth_cookie_secure: bool = False
+    auth_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+
+    # Set to false to stop new accounts being created through
+    # the API (users can still be created with the CLI).
+    registration_enabled: bool = True
+
+    # --- Request and execution limits -----------------------------
+
+    # Provider request timeout, used when an experiment does not
+    # set one, and the most an experiment may set.
+    model_timeout_seconds: float = 60.0
+    model_max_timeout_seconds: float = 300.0
+
+    # Attempts per model call for transient provider errors
+    # (timeouts, rate limits, 5xx), with exponential backoff.
+    model_max_retries: int = 3
+    model_retry_backoff_seconds: float = 1.0
+    model_retry_backoff_max_seconds: float = 30.0
+
+    # Output token limit, used when an experiment does not set
+    # max_tokens, and the most an experiment may set.
+    model_default_max_output_tokens: int = 2048
+    model_max_output_tokens: int = 8192
+
+    # Largest rendered prompt, in characters.
+    max_prompt_characters: int = 100_000
+
+    # Queued or running experiments allowed per project.
+    max_active_experiments_per_project: int = 3
+
+    # --- Background execution -------------------------------------
+
+    # How long a worker holds an example before another worker
+    # may take it over. Must exceed the longest model call plus
+    # evaluation, including retries.
+    example_lease_seconds: int = 15 * 60
+
+    # Times an example may be started before it is failed. An
+    # example is only started again after a worker died holding
+    # it, so this bounds repeated (and possibly billed) model
+    # calls for an example that crashes its worker.
+    max_example_attempts: int = 3
+
+    # Outbox dispatcher.
+    outbox_poll_interval_seconds: float = 1.0
+    outbox_batch_size: int = 50
+    outbox_max_attempts: int = 10
+    outbox_retry_backoff_max_seconds: int = 300
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def split_cors_origins(cls, value):
@@ -66,6 +141,36 @@ class Settings(BaseSettings):
             ]
 
         return value
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.lower() in {"production", "prod"}
+
+    @model_validator(mode="after")
+    def check_production_settings(self) -> "Settings":
+        if not self.is_production:
+            return self
+
+        if (
+            self.jwt_secret_key in PLACEHOLDER_JWT_SECRETS
+            or len(self.jwt_secret_key) < MIN_JWT_SECRET_LENGTH
+        ):
+            raise ValueError(
+                "JWT_SECRET_KEY must be set to a random value of at "
+                f"least {MIN_JWT_SECRET_LENGTH} characters in "
+                "production."
+            )
+
+        if self.debug:
+            # Debug mode returns tracebacks to clients.
+            raise ValueError("DEBUG must be false in production.")
+
+        if not self.auth_cookie_secure:
+            raise ValueError(
+                "AUTH_COOKIE_SECURE must be true in production."
+            )
+
+        return self
 
 
 @lru_cache
