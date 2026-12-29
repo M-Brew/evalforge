@@ -159,3 +159,35 @@ def test_templates_cannot_reach_python_internals(template):
             template,
             {"question": "Hello"},
         )
+
+
+def test_passages_filter_numbers_retrieved_passages():
+    renderer = PromptRenderer()
+
+    result = renderer.render(
+        "Context:\n{{ context | passages }}",
+        {"context": [{"id": "d1", "text": "First."}, "Second."]},
+    )
+
+    assert result == "Context:\n[1] First.\n\n[2] Second."
+
+
+def test_passages_filter_leaves_text_unchanged():
+    renderer = PromptRenderer()
+
+    result = renderer.render(
+        "{{ context | passages }}",
+        {"context": "Plain context."},
+    )
+
+    assert result == "Plain context."
+
+
+def test_passages_filter_reports_a_passage_without_text():
+    renderer = PromptRenderer()
+
+    with pytest.raises(PromptRenderingError, match="Passage 1 has no text"):
+        renderer.render(
+            "{{ context | passages }}",
+            {"context": [{"id": "d1"}]},
+        )

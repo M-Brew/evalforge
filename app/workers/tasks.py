@@ -7,6 +7,7 @@ from kombu.exceptions import OperationalError as BrokerOperationalError
 from opentelemetry import propagate
 from sqlalchemy.exc import OperationalError
 
+from app.core.config import settings
 from app.core.request_context import request_id_var
 from app.workers.celery_app import EXECUTE_EXPERIMENT_TASK, celery_app
 from app.db.session import SessionLocal
@@ -129,7 +130,10 @@ def execute_experiment(
                 db=db,
                 model_adapter=LiteLLMAdapter(),
                 evaluation_bridge=ExperimentEvaluationBridge(
-                    create_evaluation_engine()
+                    create_evaluation_engine(
+                        judge_model=settings.judge_model,
+                        judge_api_key=settings.judge_api_key,
+                    )
                 ),
                 prompt_renderer=PromptRenderer(),
             )

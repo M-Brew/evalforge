@@ -105,3 +105,28 @@ OUTBOX_EVENTS = Counter(
     "Outbox events processed by the dispatcher, by outcome",
     ["event_type", "outcome"],
 )
+
+
+# --- Endpoint targets ------------------------------------------------
+#
+# Labelled by mode only: target hosts are user-supplied, so they
+# would make label values unbounded.
+
+TARGET_REQUESTS = Counter(
+    "evalforge_target_requests_total",
+    "Requests to endpoint targets",
+    ["mode", "status"],
+)
+
+TARGET_LATENCY = Histogram(
+    "evalforge_target_request_duration_seconds",
+    "Endpoint target request duration in seconds",
+    ["mode"],
+    buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0),
+)
+
+TARGET_RETRIES = Counter(
+    "evalforge_target_retries_total",
+    "Endpoint target requests retried after a transient error",
+    ["mode"],
+)

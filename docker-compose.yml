@@ -131,6 +131,20 @@ services:
     stop_grace_period: 60s
     restart: unless-stopped
 
+  # The example RAG service in examples/rag_service, for trying
+  # endpoint targets. Not started by default:
+  #   docker compose --profile examples up -d rag-service
+  # Experiments reach it at http://rag-service:8100/query.
+  rag-service:
+    <<: *backend
+    container_name: evalforge-rag-service
+    profiles: ["examples"]
+    command: uvicorn server:app --app-dir examples/rag_service --host 0.0.0.0 --port 8100
+    ports:
+      - "8100:8100"
+    depends_on: []
+    restart: unless-stopped
+
   frontend:
     build:
       context: ./frontend

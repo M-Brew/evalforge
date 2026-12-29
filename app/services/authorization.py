@@ -136,8 +136,10 @@ def get_owned_experiment(
     db: Session,
     experiment_id: UUID,
     owner_id: UUID,
+    *,
+    for_update: bool = False,
 ) -> Experiment:
-    experiment = db.scalar(
+    statement = (
         select(Experiment)
         .join(Project, Experiment.project_id == Project.id)
         .where(
@@ -145,6 +147,12 @@ def get_owned_experiment(
             Project.owner_id == owner_id,
         )
     )
+
+    if for_update:
+        # Locks only the experiment row, not the project.
+        statement = statement.with_for_update(of=Experiment)
+
+    experiment = db.scalar(statement)
 
     if experiment is None:
         raise ExperimentNotFoundError("Experiment not found.")

@@ -14,6 +14,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 
+import DeleteButton from "@/components/common/DeleteButton";
 import { api } from "@/lib/api";
 import { Dataset } from "@/lib/types";
 
@@ -119,12 +120,25 @@ export default function DatasetsPage() {
                   {dataset.name}
                 </Typography>
 
-                <Button
-                  component={Link}
-                  href={`/projects/${projectId}/datasets/${dataset.id}`}
-                >
-                  Open
-                </Button>
+                <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                  <Button
+                    component={Link}
+                    href={`/projects/${projectId}/datasets/${dataset.id}`}
+                  >
+                    Open
+                  </Button>
+
+                  <DeleteButton
+                    variant="icon"
+                    noun="dataset"
+                    name={dataset.name}
+                    path={`/datasets/${dataset.id}`}
+                    consequence="Its versions and examples are deleted too. A dataset that experiments use cannot be deleted. This cannot be undone."
+                    onDeleted={() =>
+                      loadDatasets().catch((err) => setError(err.message))
+                    }
+                  />
+                </Stack>
               </Stack>
             </CardContent>
           </Card>

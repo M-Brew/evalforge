@@ -16,10 +16,12 @@ from app.api.v1 import (
     auth,
     comparisons,
     datasets,
+    evaluators,
     experiments,
     health,
     metrics,
     projects,
+    targets,
 )
 from app.core.config import settings
 from app.core.exceptions import ApplicationError, error_body
@@ -315,6 +317,16 @@ app.include_router(metrics.router)
 
 app.include_router(
     comparisons.router,
+    prefix=settings.api_v1_prefix,
+)
+
+app.include_router(
+    targets.router,
+    prefix=settings.api_v1_prefix,
+)
+
+app.include_router(
+    evaluators.router,
     prefix=settings.api_v1_prefix,
 )
 

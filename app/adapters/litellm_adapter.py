@@ -1,5 +1,4 @@
 import logging
-import random
 import time
 from collections.abc import Callable
 from typing import Any
@@ -13,6 +12,7 @@ from app.adapters.base import (
     ModelRequest,
     ModelResponse,
 )
+from app.adapters.retry import backoff_delay
 from app.core.config import settings
 from app.observability.metrics import (
     MODEL_COST,
@@ -144,12 +144,11 @@ class LiteLLMAdapter(ModelAdapter):
     def _backoff(self, attempt: int) -> float:
         """Exponential backoff with jitter: about 1s, 2s, 4s..."""
 
-        ceiling = min(
-            self.backoff_seconds * (2 ** (attempt - 1)),
-            self.backoff_max_seconds,
+        return backoff_delay(
+            attempt,
+            base_seconds=self.backoff_seconds,
+            max_seconds=self.backoff_max_seconds,
         )
-
-        return random.uniform(ceiling / 2, ceiling)
 
     def _generate_once(self, request: ModelRequest) -> ModelResponse:
         """One provider call, with its metrics and logging."""

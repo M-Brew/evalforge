@@ -30,6 +30,13 @@ function evaluation(
   };
 }
 
+function notApplicable(name: string): EvaluationResult {
+  return {
+    ...evaluation(name, null, null),
+    details: { not_applicable: true },
+  };
+}
+
 function result(
   overrides: Partial<ExperimentResultDetail> = {}
 ): ExperimentResultDetail {
@@ -150,6 +157,24 @@ describe("summarizeResults", () => {
       passRate: 1,
     });
   });
+
+  it("counts not-applicable outcomes apart from unclassified ones", () => {
+    const summary = summarizeResults(
+      [
+        result({ evaluations: [notApplicable("retrieval_recall")] }),
+        result({ evaluations: [evaluation("retrieval_recall", false)] }),
+      ],
+      ["retrieval_recall"]
+    );
+
+    expect(summary.evaluators[0]).toMatchObject({
+      evaluated: 2,
+      unclassified: 0,
+      notApplicable: 1,
+      passRate: 0,
+      averageScore: 0,
+    });
+  });
 });
 
 describe("evaluatorNames", () => {
@@ -184,6 +209,19 @@ describe("resultOutcome", () => {
       resultOutcome(result({ evaluations: [evaluation("a", true)] }))
     ).toBe("passed");
     expect(resultOutcome(result())).toBe("pending");
+  });
+
+  it("ignores not-applicable outcomes when deciding a pass", () => {
+    expect(
+      resultOutcome(
+        result({
+          evaluations: [evaluation("a", true), notApplicable("b")],
+        })
+      )
+    ).toBe("passed");
+    expect(
+      resultOutcome(result({ evaluations: [notApplicable("b")] }))
+    ).toBe("pending");
   });
 });
 

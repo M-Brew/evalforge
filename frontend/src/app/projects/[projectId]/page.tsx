@@ -12,14 +12,23 @@ import {
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 
+import DeleteButton from "@/components/common/DeleteButton";
 import { api } from "@/lib/api";
+import {
+  experimentDeleteBlocker,
+  projectDeleteBlocker,
+} from "@/lib/deletion";
 import { Dataset, Experiment } from "@/lib/types";
+import { targetLabel } from "@/lib/experimentTarget";
 
 export default function ProjectDetailPage() {
   const params = useParams();
+  const router = useRouter();
   const projectId = params.projectId as string;
+
+  const [loaded, setLoaded] = useState(false);
 
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [experiments, setExperiments] =
@@ -42,6 +51,7 @@ export default function ProjectDetailPage() {
 
         setDatasets(datasetData);
         setExperiments(experimentData);
+        setLoaded(true);
       } catch (err) {
         setError(
           err instanceof Error
@@ -68,7 +78,7 @@ export default function ProjectDetailPage() {
 
       {error && <Alert severity="error">{error}</Alert>}
 
-      <Stack direction="row" spacing={2}>
+      <Stack direction="row" spacing={2} sx={{ flexWrap: "wrap" }}>
         <Button
           component={Link}
           href={`/projects/${projectId}/datasets`}
@@ -84,6 +94,20 @@ export default function ProjectDetailPage() {
         >
           New experiment
         </Button>
+
+        <Box sx={{ flexGrow: 1 }} />
+
+        <DeleteButton
+          noun="project"
+          name="this project"
+          path={`/projects/${projectId}`}
+          blockedReason={
+            loaded
+              ? projectDeleteBlocker(datasets.length, experiments.length)
+              : "Loading the project..."
+          }
+          onDeleted={() => router.push("/projects")}
+        />
       </Stack>
 
       <Box>
@@ -102,12 +126,27 @@ export default function ProjectDetailPage() {
                   {dataset.name}
                 </Typography>
 
-                <Button
-                  component={Link}
-                  href={`/projects/${projectId}/datasets/${dataset.id}`}
-                >
-                  View versions
-                </Button>
+                <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                  <Button
+                    component={Link}
+                    href={`/projects/${projectId}/datasets/${dataset.id}`}
+                  >
+                    View versions
+                  </Button>
+
+                  <DeleteButton
+                    variant="icon"
+                    noun="dataset"
+                    name={dataset.name}
+                    path={`/datasets/${dataset.id}`}
+                    consequence="Its versions and examples are deleted too. A dataset that experiments use cannot be deleted. This cannot be undone."
+                    onDeleted={() =>
+                      setDatasets((current) =>
+                        current.filter((item) => item.id !== dataset.id)
+                      )
+                    }
+                  />
+                </Stack>
               </Stack>
             </CardContent>
           </Card>
@@ -135,16 +174,32 @@ export default function ProjectDetailPage() {
                     variant="caption"
                     color="text.secondary"
                   >
-                    {experiment.model_name} · {experiment.status}
+                    {targetLabel(experiment)} · {experiment.status}
                   </Typography>
                 </Box>
 
-                <Button
-                  component={Link}
-                  href={`/experiments/${experiment.id}`}
-                >
-                  Inspect
-                </Button>
+                <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                  <Button
+                    component={Link}
+                    href={`/experiments/${experiment.id}`}
+                  >
+                    Inspect
+                  </Button>
+
+                  <DeleteButton
+                    variant="icon"
+                    noun="experiment"
+                    name={experiment.name}
+                    path={`/experiments/${experiment.id}`}
+                    consequence="Its results and evaluations are deleted too. This cannot be undone."
+                    blockedReason={experimentDeleteBlocker(experiment.status)}
+                    onDeleted={() =>
+                      setExperiments((current) =>
+                        current.filter((item) => item.id !== experiment.id)
+                      )
+                    }
+                  />
+                </Stack>
               </Stack>
             </CardContent>
           </Card>

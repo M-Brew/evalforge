@@ -87,6 +87,37 @@ class Settings(BaseSettings):
     # the API (users can still be created with the CLI).
     registration_enabled: bool = True
 
+    # --- Judge model ----------------------------------------------
+
+    # The LiteLLM model that the judge-based evaluators
+    # (llm_judge, faithfulness, context_precision, context_recall)
+    # call, e.g. "openai/gpt-4o-mini". Unset, those evaluators are
+    # not registered and fail if an experiment uses them.
+    judge_model: str | None = None
+
+    # Optional: by default LiteLLM uses the provider's usual key
+    # variable, such as OPENAI_API_KEY.
+    judge_api_key: str | None = None
+
+    # --- Endpoint targets -----------------------------------------
+    #
+    # Experiments can call an application's HTTP endpoint. Workers
+    # make those requests, so these settings limit where they may
+    # go; see app/adapters/url_safety.py.
+
+    # Allow endpoints on private, loopback and link-local
+    # addresses. Unset, this is true outside production (so a
+    # service on localhost works) and false in production.
+    target_allow_private_networks: bool | None = None
+
+    # If set, the only hosts endpoints may use, comma-separated;
+    # "*.example.com" allows its subdomains. Hosts listed may be
+    # on private addresses.
+    target_allowed_hosts: Annotated[list[str], NoDecode] = []
+
+    # Largest endpoint response read, in bytes.
+    target_max_response_bytes: int = 5 * 1024 * 1024
+
     # --- Request and execution limits -----------------------------
 
     # Provider request timeout, used when an experiment does not
@@ -129,6 +160,40 @@ class Settings(BaseSettings):
     outbox_batch_size: int = 50
     outbox_max_attempts: int = 10
     outbox_retry_backoff_max_seconds: int = 300
+
+    @field_validator(
+        "judge_model",
+        "judge_api_key",
+        "target_allow_private_networks",
+        mode="before",
+    )
+    @classmethod
+    def empty_means_unset(cls, value):
+        # .env.example leaves optional values empty (JUDGE_MODEL=):
+        # that means unset, not an empty string.
+        if isinstance(value, str) and not value.strip():
+            return None
+
+        return value
+
+    @field_validator("target_allowed_hosts", mode="before")
+    @classmethod
+    def split_allowed_hosts(cls, value):
+        if isinstance(value, str):
+            return [
+                host.strip().lower()
+                for host in value.split(",")
+                if host.strip()
+            ]
+
+        return value
+
+    @model_validator(mode="after")
+    def default_private_network_policy(self) -> "Settings":
+        if self.target_allow_private_networks is None:
+            self.target_allow_private_networks = not self.is_production
+
+        return self
 
     @field_validator("cors_origins", mode="before")
     @classmethod

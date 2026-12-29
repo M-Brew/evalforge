@@ -9,8 +9,10 @@ export type EvaluatorSummary = {
   evaluated: number;
   passed: number;
   failed: number;
-  /** Outcomes with no pass/fail verdict. */
+  /** Outcomes with no pass/fail verdict, other than not applicable. */
   unclassified: number;
+  /** Outcomes for examples the metric does not apply to. */
+  notApplicable: number;
   /** passed / (passed + failed), or null when nothing was classified. */
   passRate: number | null;
   averageScore: number | null;
@@ -54,6 +56,15 @@ function average(values: number[]): number | null {
   if (values.length === 0) return null;
 
   return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+/**
+ * The evaluator does not apply to this example (for example,
+ * retrieval recall for a question with no relevant passages). It
+ * is neither a pass, a fail nor an error.
+ */
+export function isNotApplicable(evaluation: EvaluationResult): boolean {
+  return evaluation.details?.not_applicable === true;
 }
 
 function isNumber(value: number | null | undefined): value is number {
@@ -127,13 +138,15 @@ function summarizeEvaluator(
 ): EvaluatorSummary {
   const passed = evaluations.filter((e) => e.passed === true).length;
   const failed = evaluations.filter((e) => e.passed === false).length;
+  const notApplicable = evaluations.filter(isNotApplicable).length;
 
   return {
     name,
     evaluated: evaluations.length,
     passed,
     failed,
-    unclassified: evaluations.length - passed - failed,
+    unclassified: evaluations.length - passed - failed - notApplicable,
+    notApplicable,
     passRate:
       passed + failed === 0 ? null : passed / (passed + failed),
     averageScore: average(
@@ -150,8 +163,8 @@ export type ResultOutcome =
 
 /**
  * error: the model call failed. failed: at least one evaluator
- * failed. passed: every evaluator passed. pending: no verdict yet
- * (still running, or no evaluator classified it).
+ * failed. passed: every evaluator that applies passed. pending:
+ * no verdict yet (still running, or no evaluator classified it).
  */
 export function resultOutcome(
   result: ExperimentResultDetail
@@ -160,9 +173,10 @@ export function resultOutcome(
   if (result.evaluations.some((e) => e.passed === false)) {
     return "failed";
   }
+  const applicable = result.evaluations.filter((e) => !isNotApplicable(e));
   if (
-    result.evaluations.length > 0 &&
-    result.evaluations.every((e) => e.passed === true)
+    applicable.length > 0 &&
+    applicable.every((e) => e.passed === true)
   ) {
     return "passed";
   }

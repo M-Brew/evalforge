@@ -95,6 +95,7 @@ class InMemoryExecutionStore:
             attempt_count=result.attempt_count,
             model_completed=result.model_completed_at is not None,
             generated_output=result.generated_output,
+            retrieved_contexts=result.retrieved_contexts,
         )
 
     def _owned(self, lease: Lease) -> ExperimentResult:
@@ -112,14 +113,16 @@ class InMemoryExecutionStore:
         self,
         lease: Lease,
         *,
-        output: str,
+        output: str | None,
         latency_ms: int,
         input_tokens,
         output_tokens,
         estimated_cost,
+        retrieved_contexts=None,
     ) -> None:
         result = self._owned(lease)
         result.generated_output = output
+        result.retrieved_contexts = retrieved_contexts
         result.latency_ms = latency_ms
         result.input_tokens = input_tokens
         result.output_tokens = output_tokens

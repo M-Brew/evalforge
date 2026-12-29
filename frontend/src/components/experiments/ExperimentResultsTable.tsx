@@ -27,6 +27,7 @@ import {
   formatCost,
   formatLatency,
   formatScore,
+  isNotApplicable,
   resultOutcome,
 } from "./experimentMetrics";
 
@@ -289,7 +290,9 @@ function EvaluationCell({
             : "error"
       }
       label={`${
-        evaluation.passed === null
+        isNotApplicable(evaluation)
+          ? "N/A"
+          : evaluation.passed === null
           ? "—"
           : evaluation.passed
             ? "Pass"

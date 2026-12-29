@@ -27,6 +27,8 @@ export type DatasetExample = {
   input: Record<string, unknown>;
   reference_answer?: string | null;
   reference_context?: string | null;
+  /** Relevant passage ids, or {id: grade}. */
+  reference_doc_ids?: string[] | Record<string, number> | null;
   metadata?: Record<string, unknown> | null;
   created_at?: string;
 };
@@ -56,6 +58,69 @@ export type EvaluatorConfig = {
   config: Record<string, unknown>;
 };
 
+/** An endpoint target: the API's HttpTarget. */
+export type HttpTargetConfig = {
+  type: "http";
+  url: string;
+  /** rag: retrieves and answers. retrieval: returns passages only. */
+  mode: "rag" | "retrieval";
+  parameters: Record<string, unknown>;
+  timeout_seconds: number;
+  response: Record<string, unknown>;
+};
+
+/** One option an evaluator accepts (GET /evaluators). */
+export type EvaluatorOption = {
+  name: string;
+  type: "number" | "integer" | "boolean" | "string" | "string_list";
+  default: unknown;
+  minimum: number | null;
+  maximum: number | null;
+};
+
+/** The API's EvaluatorRead. */
+export type EvaluatorInfo = {
+  name: string;
+  category: "reference" | "generation" | "retrieval";
+  description: string;
+  /** False for evaluators that only score the retrieved passages. */
+  needs_output: boolean;
+  needs_judge: boolean;
+  /** False for judge evaluators when the server has no judge model. */
+  available: boolean;
+  /** Dataset fields each example needs, e.g. "reference_answer". */
+  requirements: string[];
+  options: EvaluatorOption[];
+};
+
+export type EvaluatorListing = {
+  judge_configured: boolean;
+  evaluators: EvaluatorInfo[];
+};
+
+/** A passage an endpoint returned, as stored on the result. */
+export type Passage = {
+  id: string | null;
+  text: string;
+  rank: number | null;
+  score: number | null;
+};
+
+/** The API's TargetTestRead: one call to an endpoint target. */
+export type TargetTestResult = {
+  ok: boolean;
+  example_id: string;
+  external_id: string | null;
+  latency_ms: number | null;
+  answer: string | null;
+  contexts: Passage[];
+  input_tokens: number | null;
+  output_tokens: number | null;
+  estimated_cost: number | null;
+  error: string | null;
+  response_excerpt: string | null;
+};
+
 /** Matches the API's ExperimentRead. */
 export type Experiment = {
   id: string;
@@ -63,10 +128,14 @@ export type Experiment = {
   dataset_version_id: string;
   name: string;
   status: ExperimentStatus;
-  model_provider: string;
-  model_name: string;
+  /** "model" (prompt + LiteLLM model) or "http" (an application endpoint). */
+  target_type?: "model" | "http";
+  /** Set for endpoint experiments, which have no model or prompt. */
+  target_config?: HttpTargetConfig | null;
+  model_provider: string | null;
+  model_name: string | null;
   model_parameters: Record<string, unknown>;
-  prompt_template: string;
+  prompt_template: string | null;
   evaluator_config: { evaluators?: EvaluatorConfig[] };
   total_examples: number;
   processed_examples: number;
@@ -117,6 +186,11 @@ export type ExperimentResult = {
   evaluation_status?: string | null;
   /** More than 1 means a worker stopped mid-example and it was retried. */
   attempt_count?: number;
+  /**
+   * The passages an endpoint target returned; null for model
+   * experiments, [] if it retrieved nothing.
+   */
+  retrieved_contexts?: Passage[] | null;
   created_at: string;
 };
 
@@ -128,6 +202,7 @@ export type ExperimentResultDetail = ExperimentResult & {
     input: Record<string, unknown>;
     reference_answer: string | null;
     reference_context: string | null;
+    reference_doc_ids?: string[] | Record<string, number> | null;
     metadata: Record<string, unknown>;
   };
   evaluations: EvaluationResult[];

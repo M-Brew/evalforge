@@ -7,16 +7,34 @@ from app.evaluation.contracts import EvaluationOutcome
 def aggregate_outcomes(
     outcomes: Sequence[EvaluationOutcome],
 ) -> dict:
+    """
+    Summarise outcomes. An outcome the metric does not apply to
+    (not_applicable) is counted on its own: it is not an
+    evaluator error, and it is left out of the mean score and
+    pass rate.
+    """
+
+    not_applicable = [
+        outcome
+        for outcome in outcomes
+        if outcome.is_not_applicable
+    ]
+
+    applicable = [
+        outcome
+        for outcome in outcomes
+        if not outcome.is_not_applicable
+    ]
 
     successful = [
         outcome
-        for outcome in outcomes
+        for outcome in applicable
         if outcome.score is not None
     ]
 
     failed = [
         outcome
-        for outcome in outcomes
+        for outcome in applicable
         if outcome.score is None
     ]
 
@@ -40,6 +58,7 @@ def aggregate_outcomes(
         "total": len(outcomes),
         "successful": len(successful),
         "evaluation_errors": len(failed),
+        "not_applicable": len(not_applicable),
         "mean_score": (
             mean(scores)
             if scores

@@ -65,9 +65,11 @@ class Lease:
     token: str
     attempt_count: int
     # Saved by an earlier attempt; evaluated again without
-    # calling the model.
+    # calling the model (or endpoint).
     model_completed: bool
     generated_output: str | None
+    # The passages an endpoint target returned, if saved.
+    retrieved_contexts: list[dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True)
@@ -88,11 +90,12 @@ class ExecutionStore(Protocol):
         self,
         lease: Lease,
         *,
-        output: str,
+        output: str | None,
         latency_ms: int,
         input_tokens: int | None,
         output_tokens: int | None,
         estimated_cost: float | None,
+        retrieved_contexts: list[dict[str, Any]] | None = None,
     ) -> None:
         ...
 
@@ -185,6 +188,7 @@ class PostgresExecutionStore:
             ExperimentResult.attempt_count,
             ExperimentResult.model_completed_at,
             ExperimentResult.generated_output,
+            ExperimentResult.retrieved_contexts,
         )
 
         row = self.db.execute(statement).first()
@@ -199,6 +203,7 @@ class PostgresExecutionStore:
             attempt_count=row.attempt_count,
             model_completed=row.model_completed_at is not None,
             generated_output=row.generated_output,
+            retrieved_contexts=row.retrieved_contexts,
         )
 
     def _owned(self, lease: Lease):
@@ -212,16 +217,19 @@ class PostgresExecutionStore:
         self,
         lease: Lease,
         *,
-        output: str,
+        output: str | None,
         latency_ms: int,
         input_tokens: int | None,
         output_tokens: int | None,
         estimated_cost: float | None,
+        retrieved_contexts: list[dict[str, Any]] | None = None,
     ) -> None:
         """
-        Checkpoint the model output before evaluation, so an
-        evaluation failure or a crash never loses a paid-for
-        response. Also renews the lease for the evaluation.
+        Checkpoint the model output (or the endpoint's answer and
+        retrieved passages) before evaluation, so an evaluation
+        failure or a crash never loses a paid-for response, and a
+        resumed run evaluates exactly what was returned. Also
+        renews the lease for the evaluation.
         """
 
         result = self.db.execute(
@@ -229,6 +237,7 @@ class PostgresExecutionStore:
             .where(self._owned(lease))
             .values(
                 generated_output=output,
+                retrieved_contexts=retrieved_contexts,
                 latency_ms=latency_ms,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,

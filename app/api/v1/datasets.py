@@ -4,6 +4,7 @@ from fastapi import (
     APIRouter,
     File,
     Query,
+    Response,
     UploadFile,
     status,
 )
@@ -18,6 +19,7 @@ from app.services.dataset_service import (
     MAX_IMPORT_SIZE_BYTES,
     FileTooLargeError,
     create_dataset,
+    delete_dataset,
     get_dataset,
     get_dataset_version,
     import_dataset_version,
@@ -70,6 +72,28 @@ def get_dataset_endpoint(
     user: CurrentUser,
 ):
     return get_dataset(db=db, dataset_id=dataset_id, owner_id=user.id)
+
+
+@router.delete(
+    "/{dataset_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_dataset_endpoint(
+    dataset_id: UUID,
+    db: DbSession,
+    user: CurrentUser,
+):
+    """
+    Delete a dataset with all its versions and examples.
+
+    - 404 if it does not exist or belongs to another user.
+    - 409 (DATASET_IN_USE) if any experiment uses one of its
+      versions; the experiments are listed in the details.
+    """
+
+    delete_dataset(db=db, dataset_id=dataset_id, owner_id=user.id)
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(
@@ -176,6 +200,7 @@ def list_examples_by_dataset_version_endpoint(
                 "input": example.input,
                 "reference_answer": example.reference_answer,
                 "reference_context": example.reference_context,
+                "reference_doc_ids": example.reference_doc_ids,
                 "metadata": example.metadata_,
                 "created_at": example.created_at,
             }

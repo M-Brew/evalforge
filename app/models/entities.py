@@ -3,6 +3,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
@@ -270,6 +271,12 @@ class DatasetExample(Base):
         nullable=True,
     )
 
+    # A list of ids, or {id: grade}. See DatasetExampleCreate.
+    reference_doc_ids: Mapped[list | dict | None] = mapped_column(
+        JSONB,
+        nullable=True,
+    )
+
     metadata_: Mapped[dict] = mapped_column(
         "metadata",
         JSONB,
@@ -295,6 +302,12 @@ class Experiment(Base):
         UniqueConstraint(
             "celery_task_id",
             name="uq_experiments_celery_task_id",
+        ),
+        CheckConstraint(
+            "(target_type = 'model' AND model_provider IS NOT NULL "
+            "AND model_name IS NOT NULL AND prompt_template IS NOT NULL) "
+            "OR (target_type = 'http' AND target_config IS NOT NULL)",
+            name="ck_experiments_target",
         ),
     )
 
@@ -330,14 +343,33 @@ class Experiment(Base):
         index=True,
     )
 
-    model_provider: Mapped[str] = mapped_column(
-        String(100),
+    # What the experiment runs each example against:
+    #
+    # - "model": prompt_template rendered and sent to
+    #   model_provider/model_name through LiteLLM.
+    # - "http": the application's own endpoint, described by
+    #   target_config (see app.schemas.experiments.HttpTarget). The
+    #   model and prompt fields are null.
+    target_type: Mapped[str] = mapped_column(
+        String(20),
         nullable=False,
+        default="model",
+        server_default="model",
     )
 
-    model_name: Mapped[str] = mapped_column(
+    target_config: Mapped[dict | None] = mapped_column(
+        JSONB,
+        nullable=True,
+    )
+
+    model_provider: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+    )
+
+    model_name: Mapped[str | None] = mapped_column(
         String(150),
-        nullable=False,
+        nullable=True,
     )
 
     model_parameters: Mapped[dict] = mapped_column(
@@ -346,9 +378,9 @@ class Experiment(Base):
         default=dict,
     )
 
-    prompt_template: Mapped[str] = mapped_column(
+    prompt_template: Mapped[str | None] = mapped_column(
         Text,
-        nullable=False,
+        nullable=True,
     )
 
     started_at: Mapped[datetime | None] = mapped_column(
@@ -479,6 +511,15 @@ class ExperimentResult(Base):
 
     estimated_cost: Mapped[float | None] = mapped_column(
         Float,
+        nullable=True,
+    )
+
+    # The passages an endpoint target returned, as a list of
+    # {id, text, rank, score}; saved with the output, so evaluation
+    # (and a resumed run) uses exactly what was retrieved. Null for
+    # model targets, whose passages are in the example's input.
+    retrieved_contexts: Mapped[list | None] = mapped_column(
+        JSONB,
         nullable=True,
     )
 

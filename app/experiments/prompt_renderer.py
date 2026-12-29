@@ -7,6 +7,8 @@ from jinja2 import (
 )
 from jinja2.sandbox import SandboxedEnvironment
 
+from app.evaluation.passages import format_context
+
 
 class PromptRenderingError(Exception):
     pass
@@ -25,6 +27,10 @@ class PromptRenderer:
     Templates come from API users, so they run in Jinja2's sandbox,
     which blocks access to Python internals. Undefined variables
     raise an error instead of rendering as empty strings.
+
+    The `passages` filter renders a list of retrieved passages as
+    numbered text (`{{ context | passages }}`); a string is left
+    unchanged.
     """
 
     def __init__(self):
@@ -32,6 +38,8 @@ class PromptRenderer:
             undefined=StrictUndefined,
             autoescape=False,
         )
+
+        self.environment.filters["passages"] = render_passages
 
     def render(
         self,
@@ -76,3 +84,12 @@ class PromptRenderer:
             )
 
         return rendered
+
+
+def render_passages(value: Any) -> str:
+    try:
+        return format_context(value)
+
+    except ValueError as exc:
+        # TemplateError is reported as a rendering error.
+        raise TemplateError(str(exc)) from exc

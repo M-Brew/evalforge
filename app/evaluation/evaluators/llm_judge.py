@@ -17,6 +17,13 @@ class LLMJudgeEvaluator(BaseEvaluator):
 
     name = "llm_judge"
 
+    category = "generation"
+    description = (
+        "A judge model rates the answer's relevance, correctness "
+        "and completeness."
+    )
+    needs_judge = True
+
     options_model = ThresholdOptions
 
     def __init__(

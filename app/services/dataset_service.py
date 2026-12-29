@@ -1,9 +1,10 @@
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import ApplicationError
+from app.core.exceptions import ApplicationError, ConflictError
 from app.datasets.parser import (
     DatasetImportError,
     parse_dataset_file,
@@ -12,6 +13,7 @@ from app.models.entities import (
     Dataset,
     DatasetExample,
     DatasetVersion,
+    Experiment,
 )
 from app.schemas.datasets import DatasetCreate
 from app.services.authorization import (
@@ -25,12 +27,14 @@ from app.services.authorization import (
 
 __all__ = [
     "DatasetImportError",
+    "DatasetInUseError",
     "DatasetNotFoundError",
     "DatasetVersionNotFoundError",
     "FileTooLargeError",
     "MAX_IMPORT_SIZE_BYTES",
     "ProjectNotFoundError",
     "create_dataset",
+    "delete_dataset",
     "get_dataset",
     "get_dataset_version",
     "import_dataset_version",
@@ -46,6 +50,42 @@ MAX_IMPORT_SIZE_BYTES = 10 * 1024 * 1024
 class FileTooLargeError(ApplicationError):
     code = "FILE_TOO_LARGE"
     status_code = 413
+
+
+# Experiments named in the error when a dataset is in use.
+MAX_LISTED_EXPERIMENTS = 5
+
+
+class DatasetInUseError(ConflictError):
+    """Experiments use one of the dataset's versions."""
+
+    def __init__(self, experiments: list[tuple[UUID, str, str]]):
+        self.experiment_count = len(experiments)
+
+        listed = experiments[:MAX_LISTED_EXPERIMENTS]
+        names = ", ".join(f"'{name}'" for _, name, _ in listed)
+        more = self.experiment_count - len(listed)
+
+        if more:
+            names += f" and {more} more"
+
+        super().__init__(
+            f"The dataset is used by {self.experiment_count} "
+            f"experiment(s): {names}. Delete those experiments "
+            f"before deleting the dataset.",
+            code="DATASET_IN_USE",
+            details={
+                "experiment_count": self.experiment_count,
+                "experiments": [
+                    {
+                        "id": str(experiment_id),
+                        "name": name,
+                        "status": status,
+                    }
+                    for experiment_id, name, status in listed
+                ],
+            },
+        )
 
 
 def create_dataset(
@@ -167,6 +207,7 @@ def import_dataset_version(
                 input=example.input,
                 reference_answer=example.reference_answer,
                 reference_context=example.reference_context,
+                reference_doc_ids=example.reference_doc_ids,
                 metadata_=example.metadata,
             )
             for example in examples
@@ -292,3 +333,78 @@ def get_dataset_version(
         owner_id,
         dataset_id=dataset_id,
     )
+
+
+def delete_dataset(
+    db: Session,
+    dataset_id: UUID,
+    *,
+    owner_id: UUID,
+) -> None:
+    """
+    Delete a dataset with its versions and examples.
+
+    Refused with DatasetInUseError (409) while any experiment, of
+    any status, uses one of its versions: the experiment's
+    results point at the examples. Delete the experiments first.
+
+    The dataset row and its version rows are locked first. An
+    experiment being created on one of the versions holds a key
+    share lock on that version, so the check waits for it and
+    then sees it. An experiment created afterwards waits for this
+    delete and then fails its foreign key check. A concurrent
+    import waits on the dataset row and then finds it gone.
+    """
+
+    try:
+        get_owned_dataset(db, dataset_id, owner_id, for_update=True)
+
+        version_ids = db.scalars(
+            select(DatasetVersion.id)
+            .where(DatasetVersion.dataset_id == dataset_id)
+            .with_for_update()
+        ).all()
+
+        experiments = []
+
+        if version_ids:
+            experiments = [
+                tuple(row)
+                for row in db.execute(
+                    select(
+                        Experiment.id,
+                        Experiment.name,
+                        Experiment.status,
+                    )
+                    .where(Experiment.dataset_version_id.in_(version_ids))
+                    .order_by(Experiment.created_at.desc())
+                ).all()
+            ]
+
+        if experiments:
+            raise DatasetInUseError(experiments)
+
+        # ON DELETE CASCADE removes the versions and examples.
+        db.execute(
+            delete(Dataset)
+            .where(Dataset.id == dataset_id)
+            .execution_options(synchronize_session=False)
+        )
+
+        db.commit()
+
+    except IntegrityError as exc:
+        # An experiment referencing a version slipped past the
+        # check (the RESTRICT foreign key caught it).
+        db.rollback()
+        raise ConflictError(
+            "The dataset is used by an experiment. Delete the "
+            "experiments that use it before deleting the dataset.",
+            code="DATASET_IN_USE",
+        ) from exc
+
+    except Exception:
+        db.rollback()
+        raise
+
+    db.expunge_all()

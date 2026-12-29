@@ -9,12 +9,18 @@
 # dispatcher and a worker running, and a provider key (OPENAI_API_KEY by
 # default) in the worker's environment.
 #
+# Endpoint experiments call the example RAG service
+# (examples/rag_service) at RAG_SERVICE_URL, the address the API and
+# worker use: http://localhost:8100/query by default, or
+# http://rag-service:8100/query when they run in Docker Compose.
+#
 # Signs in as SEED_EMAIL (default seed@example.com), registering it on the
 # first run. Set SEED_PASSWORD to use a password other than the default.
 set -euo pipefail
 
 API="${API:-http://localhost:8000/api/v1}"
 RUN="${RUN:-0}"
+RAG_SERVICE_URL="${RAG_SERVICE_URL:-http://localhost:8100/query}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SUFFIX="$(date +%s)"   # keeps slugs unique so the script can be re-run
 
@@ -74,6 +80,12 @@ TEL_V1=$(jq -r .id "$BODY")
 check "upload telecom-support-v2.jsonl (same dataset)" 201 "$(upload "$TEL_DS" "$HERE/datasets/telecom-support-v2.jsonl")"
 TEL_V2=$(jq -r .id "$BODY"); echo "     version: $(jq -r .version "$BODY"), examples: $(jq -r .example_count "$BODY")"
 
+RET_DS=$(mkds "$TELECOM" telecom-retrieval)
+check "upload telecom-retrieval.jsonl (ranked passages, reference_doc_ids)" 201 "$(upload "$RET_DS" "$HERE/datasets/telecom-retrieval.jsonl")"; RET_V1=$(jq -r .id "$BODY")
+
+END_DS=$(mkds "$TELECOM" telecom-endpoint)
+check "upload telecom-endpoint.jsonl (questions only, for the endpoint)" 201 "$(upload "$END_DS" "$HERE/datasets/telecom-endpoint.jsonl")"; END_V1=$(jq -r .id "$BODY")
+
 QA_DS=$(mkds "$GENERAL" short-answer-qa)
 check "upload short-answer-qa.jsonl" 201 "$(upload "$QA_DS" "$HERE/datasets/short-answer-qa.jsonl")"; QA_V1=$(jq -r .id "$BODY")
 MF_DS=$(mkds "$GENERAL" multi-field-qa)
@@ -103,6 +115,16 @@ E=$HERE/experiments
 mkexp "$E/telecom-baseline.json" "$TELECOM" "$TEL_V2" 201;               BASE=$EXP_ID
 mkexp "$E/telecom-candidate-no-context.json" "$TELECOM" "$TEL_V2" 201;   CAND=$EXP_ID
 mkexp "$E/telecom-candidate-high-temp.json" "$TELECOM" "$TEL_V2" 201;    CAND2=$EXP_ID
+mkexp "$E/telecom-retrieval.json" "$TELECOM" "$RET_V1" 201;            RET_EXP=$EXP_ID
+mkendpoint() {  # mkendpoint <file> <expected> -> sets EXP_ID; points the target at RAG_SERVICE_URL
+  s=$(post_json /experiments "$(fill "$1" "$TELECOM" "$END_V1" | jq --arg u "$RAG_SERVICE_URL" '.target.url=$u')")
+  check "experiment $(basename "$1" .json)" "$2" "$s"
+  EXP_ID=$(jq -r '.id // empty' "$BODY")
+}
+mkendpoint "$E/telecom-endpoint-top1.json" 201;                           END1=$EXP_ID
+mkendpoint "$E/telecom-endpoint-top3.json" 201;                           END3=$EXP_ID
+s=$(post_json /experiments "$(fill "$E/telecom-endpoint-top1.json" "$TELECOM" "$END_V1" | jq '.target.mode="retrieval" | .evaluators += [{"name":"exact_match","config":{}}]')")
+check "endpoint in retrieval mode rejects exact_match" 422 "$s"
 mkexp "$E/short-answer-exact-match.json" "$GENERAL" "$QA_V1" 201;        QA_EXP=$EXP_ID
 mkexp "$E/multi-field-qa.json" "$GENERAL" "$MF_V1" 201
 mkexp "$E/mixed-inputs-guarded.json" "$GENERAL" "$MIX_V1" 201
@@ -113,6 +135,7 @@ mkexp "$E/invalid/invalid-template-syntax.json" "$GENERAL" "$QA_V1" 422
 mkexp "$E/invalid/invalid-duplicate-evaluators.json" "$TELECOM" "$TEL_V2" 422
 mkexp "$E/invalid/invalid-no-evaluators.json" "$TELECOM" "$TEL_V2" 422
 mkexp "$E/invalid/invalid-blank-name.json" "$TELECOM" "$TEL_V2" 422
+mkexp "$E/invalid/invalid-retrieval-unlabelled.json" "$TELECOM" "$TEL_V2" 422   # no reference_doc_ids, text context
 mkexp "$E/telecom-baseline.json" "$GENERAL" "$TEL_V2" 404   # version belongs to another project
 mkexp "$E/invalid/probe-unknown-evaluator.json" "$TELECOM" "$TEL_V2" 201;          P1=$EXP_ID
 mkexp "$E/invalid/probe-llm-judge-not-configured.json" "$TELECOM" "$TEL_V2" 201;   P2=$EXP_ID
@@ -122,7 +145,7 @@ if [[ "$RUN" == "1" ]]; then
   echo "== Running experiments (calls the model provider)"
   # One at a time: a project may have only a few active experiments
   # (MAX_ACTIVE_EXPERIMENTS_PER_PROJECT).
-  for id in $BASE $CAND $CAND2 $QA_EXP $SEN_EXP $P1 $P2 $P3; do
+  for id in $BASE $CAND $CAND2 $RET_EXP $QA_EXP $SEN_EXP $P1 $P2 $P3; do
     curl -s ${AUTH[@]+"${AUTH[@]}"} -o /dev/null -X POST "$API/experiments/$id/run"
     for _ in $(seq 1 90); do
       st=$(curl -s ${AUTH[@]+"${AUTH[@]}"} "$API/experiments/$id/progress" | jq -r .status)
@@ -136,13 +159,30 @@ if [[ "$RUN" == "1" ]]; then
     check "compare baseline vs $c" 200 "$s"
     jq '{regressions: .regression_report.total_regressions, improvements: .regression_report.total_improvements, operational: [.regression_report.operational_regressions[].metric], success_rate_delta: .summary.success_rate_delta}' "$BODY" 2>/dev/null || true
   done
+  echo "== Endpoint target ($RAG_SERVICE_URL)"
+  s=$(post_json /targets/test "$(jq -n --arg p "$TELECOM" --arg v "$END_V1" --arg u "$RAG_SERVICE_URL" '{project_id:$p,dataset_version_id:$v,target:{url:$u,parameters:{top_k:2}}}')")
+  check "target test reaches the example service" "200 true" "$s $(jq -r .ok "$BODY")"
+  [[ "$(jq -r .ok "$BODY")" == true ]] || echo "     $(jq -r .error "$BODY") (start it: see examples/rag_service/README.md)"
+  for id in $END1 $END3; do
+    curl -s ${AUTH[@]+"${AUTH[@]}"} -o /dev/null -X POST "$API/experiments/$id/run"
+    for _ in $(seq 1 60); do
+      st=$(curl -s ${AUTH[@]+"${AUTH[@]}"} "$API/experiments/$id/progress" | jq -r .status)
+      [[ "$st" == queued || "$st" == running || "$st" == pending ]] || break; sleep 1
+    done
+    echo "     $id -> $st"
+  done
+  s=$(post_json /experiments/comparisons "$(jq -n --arg b "$END1" --arg c "$END3" '{baseline_experiment_id:$b,candidate_experiment_id:$c}')")
+  check "compare endpoint top_k 1 vs 3" 200 "$s"
+  jq '[.evaluators[] | {evaluator: .evaluator_name, top_k_1: .baseline_average, top_k_3: .candidate_average}]' "$BODY" 2>/dev/null || true
+
   s=$(post_json /experiments/comparisons "$(jq -n --arg b "$BASE" --arg c "$QA_EXP" '{baseline_experiment_id:$b,candidate_experiment_id:$c}')")
   check "compare across dataset versions (should be rejected)" 4xx "$([[ "$s" =~ ^4 ]] && echo 4xx || echo "$s")"
 fi
 
 echo
 echo "Projects: telecom=$TELECOM general=$GENERAL sentiment=$SENTIMENT"
-echo "Versions: telecom v1=$TEL_V1 v2=$TEL_V2 short-qa=$QA_V1 sentiment=$SEN_V1"
+echo "Endpoint experiments: top_k 1=$END1 top_k 3=$END3"
+echo "Versions: telecom v1=$TEL_V1 v2=$TEL_V2 retrieval=$RET_V1 endpoint=$END_V1 short-qa=$QA_V1 sentiment=$SEN_V1"
 echo "Experiments: baseline=$BASE candidate-no-context=$CAND candidate-high-temp=$CAND2"
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

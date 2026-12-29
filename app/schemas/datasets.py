@@ -1,3 +1,4 @@
+import math
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -58,9 +59,50 @@ class DatasetExampleCreate(BaseModel):
 
     reference_context: str | None = None
 
+    # The passages that are relevant to the question, by id: a
+    # list, or an object of {id: grade} for graded relevance (a
+    # grade of 0 means not relevant). An empty list says no
+    # passage is relevant, such as for an unanswerable question.
+    reference_doc_ids: list[str] | dict[str, float] | None = None
+
     metadata: dict[str, Any] = Field(
         default_factory=dict,
     )
+
+    @field_validator("reference_doc_ids")
+    @classmethod
+    def validate_reference_doc_ids(
+        cls,
+        value: list[str] | dict[str, float] | None,
+    ) -> list[str] | dict[str, float] | None:
+
+        if value is None:
+            return None
+
+        ids = list(value)
+
+        if any(not doc_id.strip() for doc_id in ids):
+            raise ValueError(
+                "reference_doc_ids cannot contain a blank id."
+            )
+
+        if isinstance(value, dict):
+            for doc_id, grade in value.items():
+                if not math.isfinite(grade) or grade < 0:
+                    raise ValueError(
+                        f"The grade for {doc_id!r} in "
+                        "reference_doc_ids must be a number of "
+                        "0 or more."
+                    )
+
+            return value
+
+        if len(ids) != len(set(ids)):
+            raise ValueError(
+                "reference_doc_ids contains a duplicate id."
+            )
+
+        return value
 
     @field_validator("input")
     @classmethod
@@ -92,6 +134,8 @@ class DatasetExampleRead(BaseModel):
     reference_answer: str | None
 
     reference_context: str | None
+
+    reference_doc_ids: list[str] | dict[str, float] | None = None
 
     metadata: dict[str, Any] = Field(
         validation_alias="metadata_",

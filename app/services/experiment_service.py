@@ -5,9 +5,11 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from opentelemetry.propagate import inject
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
+from app.adapters.target_config import HttpTarget
 from app.core.config import settings
 from app.core.exceptions import (
     ApplicationError,
@@ -15,6 +17,10 @@ from app.core.exceptions import (
     ValidationError,
 )
 from app.core.request_context import get_request_id
+from app.evaluation import create_evaluation_engine
+from app.evaluation.evaluators.base import BaseEvaluator
+from app.evaluation.registry import EvaluatorRegistry
+from app.experiments.evaluation_bridge import build_evaluation_input
 from app.experiments.prompt_renderer import (
     PromptRenderer,
     PromptRenderingError,
@@ -51,6 +57,7 @@ __all__ = [
     "list_experiments",
     "list_experiment_results_detailed",
     "schedule_experiment",
+    "validate_evaluator_requirements",
     "validate_model_parameters",
     "validate_prompt_template",
 ]
@@ -68,6 +75,12 @@ ACTIVE_EXPERIMENT_STATUSES = ("queued", "running")
 
 class InvalidExperimentConfigurationError(ValidationError):
     code = "INVALID_EXPERIMENT_CONFIGURATION"
+
+
+class ExperimentActiveError(ConflictError):
+    """The experiment is queued or running."""
+
+    code = "EXPERIMENT_ACTIVE"
 
 
 class ExperimentNotPendingError(ConflictError):
@@ -193,19 +206,171 @@ def validate_prompt_template(
         )
 
 
+def configured_evaluators(
+    evaluators: list[dict[str, Any]],
+    registry: EvaluatorRegistry,
+) -> list[BaseEvaluator]:
+    """
+    The experiment's evaluators with their options applied.
+
+    An unknown evaluator, or invalid options, is left out here and
+    reported when the experiment runs, as before: only the
+    dataset is checked at creation.
+    """
+
+    configured = []
+
+    for item in evaluators:
+        try:
+            evaluator = registry.get(item["name"])
+            configured.append(evaluator.configure(item.get("config")))
+
+        except ValueError:
+            continue
+
+    return configured
+
+
+def default_registry() -> EvaluatorRegistry:
+    return create_evaluation_engine(
+        judge_model=settings.judge_model,
+        judge_api_key=settings.judge_api_key,
+    ).registry
+
+
+def validate_target_evaluators(
+    target: HttpTarget | None,
+    evaluators: list[dict[str, Any]],
+    registry: EvaluatorRegistry | None = None,
+) -> None:
+    """
+    An endpoint in retrieval mode returns no answer, so evaluators
+    that look at the answer cannot be used with it.
+    """
+
+    if target is None or target.mode != "retrieval":
+        return
+
+    if registry is None:
+        registry = default_registry()
+
+    needing_output = [
+        evaluator.name
+        for evaluator in configured_evaluators(evaluators, registry)
+        if evaluator.needs_output
+    ]
+
+    if needing_output:
+        raise InvalidExperimentConfigurationError(
+            f"{', '.join(needing_output)} evaluate(s) the answer, but "
+            f"a target in retrieval mode returns none. Use "
+            f"retrieval evaluators, or set the target's mode to "
+            f"\"rag\"."
+        )
+
+
+def validate_evaluator_requirements(
+    evaluators: list[dict[str, Any]],
+    examples: Iterable[Any],
+    registry: EvaluatorRegistry | None = None,
+    *,
+    passages_at_runtime: bool = False,
+) -> None:
+    """
+    Check that every example has what each evaluator needs, such
+    as reference_doc_ids for the retrieval evaluators or
+    metadata.answerable for abstention.
+
+    Without this, a dataset that does not suit an evaluator is only
+    found out during the run, as an evaluator error on every
+    example. `examples` yields objects with a DatasetExample's
+    fields; `evaluators` is the experiment's evaluator list.
+
+    With passages_at_runtime (an endpoint target), the passages
+    come from the endpoint during the run, so they are not
+    checked; labels such as reference_doc_ids still are.
+    """
+
+    if registry is None:
+        registry = default_registry()
+
+    configured = configured_evaluators(evaluators, registry)
+
+    if not configured:
+        return
+
+    failures: dict[str, list[str]] = {}
+    counts: dict[str, int] = {}
+
+    for position, example in enumerate(examples, start=1):
+        data = build_evaluation_input(
+            dataset_input=example.input,
+            generated_output="",
+            reference_answer=example.reference_answer,
+            reference_context=example.reference_context,
+            reference_doc_ids=example.reference_doc_ids,
+            metadata=example.metadata,
+            # An empty list stands for "supplied by the endpoint":
+            # evaluators accept it, and still check the labels.
+            retrieved_contexts=[] if passages_at_runtime else None,
+        )
+
+        for evaluator in configured:
+            try:
+                evaluator.check_example(data)
+
+            except ValueError as exc:
+                counts[evaluator.name] = counts.get(evaluator.name, 0) + 1
+                reported = failures.setdefault(evaluator.name, [])
+
+                if len(reported) < MAX_REPORTED_TEMPLATE_ERRORS:
+                    label = (
+                        f"example '{example.external_id}'"
+                        if example.external_id
+                        else f"example {position}"
+                    )
+                    reported.append(f"{label}: {exc}")
+
+    if not counts:
+        return
+
+    parts = []
+
+    for name, count in counts.items():
+        shown = failures[name]
+        more = count - len(shown)
+        suffix = f" ({more} more not shown)" if more else ""
+
+        parts.append(
+            f"{name} cannot evaluate {count} example(s){suffix}: "
+            + " | ".join(shown)
+        )
+
+    raise InvalidExperimentConfigurationError(
+        "The dataset version does not have what the evaluators "
+        "need. " + " ; ".join(parts)
+    )
+
+
 def create_experiment(
     db: Session,
     *,
     project_id: UUID,
     dataset_version_id: UUID,
     name: str,
-    model_provider: str,
-    model_name: str,
+    model_provider: str | None,
+    model_name: str | None,
     model_parameters: dict,
-    prompt_template: str,
+    prompt_template: str | None,
     evaluator_config: dict,
     owner_id: UUID,
+    target: HttpTarget | None = None,
 ) -> Experiment:
+    """
+    Create a pending experiment: a model experiment (model and
+    prompt template), or, with target, one that calls an
+    application endpoint.
+    """
 
     get_owned_project(db, project_id, owner_id)
 
@@ -221,21 +386,43 @@ def create_experiment(
             "Dataset version does not exist in this project."
         ) from exc
 
-    validate_model_parameters(model_parameters)
+    examples = db.execute(
+        select(
+            DatasetExample.external_id,
+            DatasetExample.input,
+            DatasetExample.reference_answer,
+            DatasetExample.reference_context,
+            DatasetExample.reference_doc_ids,
+            DatasetExample.metadata_.label("metadata"),
+        )
+        .where(
+            DatasetExample.dataset_version_id
+            == dataset_version_id
+        )
+        .order_by(DatasetExample.created_at)
+    ).all()
 
-    validate_prompt_template(
-        prompt_template,
-        db.execute(
-            select(
-                DatasetExample.external_id,
-                DatasetExample.input,
-            )
-            .where(
-                DatasetExample.dataset_version_id
-                == dataset_version_id
-            )
-            .order_by(DatasetExample.created_at)
-        ).tuples(),
+    evaluators = evaluator_config.get("evaluators", [])
+    registry = default_registry()
+
+    if target is None:
+        validate_model_parameters(model_parameters)
+
+        validate_prompt_template(
+            prompt_template,
+            (
+                (example.external_id, example.input)
+                for example in examples
+            ),
+        )
+
+    validate_target_evaluators(target, evaluators, registry)
+
+    validate_evaluator_requirements(
+        evaluators,
+        examples,
+        registry,
+        passages_at_runtime=target is not None,
     )
 
     experiment = Experiment(
@@ -243,6 +430,8 @@ def create_experiment(
         dataset_version_id=dataset_version_id,
         name=name,
         status="pending",
+        target_type="model" if target is None else target.type,
+        target_config=None if target is None else target.model_dump(),
         model_provider=model_provider,
         model_name=model_name,
         model_parameters=model_parameters,
@@ -256,6 +445,14 @@ def create_experiment(
         db.refresh(experiment)
 
         return experiment
+
+    except IntegrityError as exc:
+        # The dataset (or project) was deleted after the checks
+        # above.
+        db.rollback()
+        raise DatasetVersionNotFoundError(
+            "Dataset version does not exist in this project."
+        ) from exc
 
     except Exception:
         db.rollback()
@@ -474,3 +671,54 @@ def schedule_experiment(
         task_id=task_id,
         outbox_event_id=event.id,
     )
+
+
+def delete_experiment(
+    db: Session,
+    experiment_id: UUID,
+    *,
+    owner_id: UUID,
+) -> None:
+    """
+    Delete an experiment with its results and evaluation results.
+
+    Refused with ExperimentActiveError (409) while it is queued or
+    running: a worker could be writing its results. Nothing else
+    references an experiment (comparisons are computed on
+    request), so any other status can be deleted.
+
+    The experiment row is locked while this is decided. Scheduling
+    moves an experiment out of "pending" with an UPDATE on the
+    same row, so it cannot be queued between the check and the
+    delete; a request to run it afterwards finds it gone.
+    """
+
+    try:
+        experiment = get_owned_experiment(
+            db,
+            experiment_id,
+            owner_id,
+            for_update=True,
+        )
+
+        if experiment.status in ACTIVE_EXPERIMENT_STATUSES:
+            raise ExperimentActiveError(
+                f"The experiment is {experiment.status}. Wait for it "
+                f"to finish before deleting it.",
+                details={"status": experiment.status},
+            )
+
+        # ON DELETE CASCADE removes results and evaluation results.
+        db.execute(
+            delete(Experiment)
+            .where(Experiment.id == experiment_id)
+            .execution_options(synchronize_session=False)
+        )
+
+        db.commit()
+
+    except Exception:
+        db.rollback()
+        raise
+
+    db.expunge_all()

@@ -30,11 +30,14 @@ import {
 import { EvaluationResult, ExperimentResultDetail } from "@/lib/types";
 
 import OutcomeChip from "./OutcomeChip";
+import PassageList from "./PassageList";
+import { relevanceGrades } from "./passages";
 import {
   formatCost,
   formatLatency,
   formatNumber,
   formatScore,
+  isNotApplicable,
   resultOutcome,
 } from "./experimentMetrics";
 import { fontMono } from "@/app/theme";
@@ -135,7 +138,9 @@ export default function ResultDetailDialog({
                 }}
               >
                 <TextPanel
-                  label="Model output"
+                  label={
+                    result.retrieved_contexts != null ? "Answer" : "Model output"
+                  }
                   value={result.generated_output}
                 />
                 <TextPanel
@@ -159,9 +164,33 @@ export default function ResultDetailDialog({
                 )}
               </Section>
 
+              {result.retrieved_contexts != null && (
+                <>
+                  <Divider />
+                  <Section
+                    title="Retrieved passages"
+                    note={`${result.retrieved_contexts.length} from the endpoint`}
+                  >
+                    <PassageList
+                      passages={result.retrieved_contexts}
+                      relevance={relevanceGrades(
+                        result.example.reference_doc_ids
+                      )}
+                    />
+                  </Section>
+                </>
+              )}
+
               <Divider />
 
-              <Section title="Input" note="Sent to the model">
+              <Section
+                title="Input"
+                note={
+                  result.retrieved_contexts != null
+                    ? "Sent to the endpoint"
+                    : "Sent to the model"
+                }
+              >
                 <Stack spacing={1.5}>
                   {sortInputKeys(Object.keys(result.example.input)).map(
                     (key) => (
@@ -171,7 +200,9 @@ export default function ResultDetailDialog({
                           color="text.secondary"
                         >
                           {humanizeKey(key)}{" "}
-                          <code>{`{{ ${key} }}`}</code>
+                          {result.retrieved_contexts == null && (
+                            <code>{`{{ ${key} }}`}</code>
+                          )}
                         </Typography>
                         <Typography sx={{ whiteSpace: "pre-wrap" }}>
                           {formatDetailValue(result.example.input[key])}
@@ -247,7 +278,9 @@ function EvaluationCard({
         <Chip
           size="small"
           label={
-            evaluation.passed === null
+            isNotApplicable(evaluation)
+              ? "Not applicable"
+              : evaluation.passed === null
               ? "No verdict"
               : evaluation.passed
                 ? "Passed"

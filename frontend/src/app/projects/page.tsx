@@ -19,6 +19,7 @@ import {
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import DeleteButton from "@/components/common/DeleteButton";
 import { api } from "@/lib/api";
 import { Project } from "@/lib/types";
 
@@ -107,7 +108,7 @@ export default function ProjectsPage() {
         <CircularProgress />
       ) : projects.length === 0 ? (
         <Alert severity="info">
-          You haven't created any projects yet.
+          You haven&apos;t created any projects yet.
         </Alert>
       ) : (
         <Stack spacing={2}>
@@ -132,12 +133,23 @@ export default function ProjectsPage() {
                     </Typography>
                   </Box>
 
-                  <Button
-                    component={Link}
-                    href={`/projects/${project.id}`}
-                  >
-                    Open project
-                  </Button>
+                  <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                    <Button
+                      component={Link}
+                      href={`/projects/${project.id}`}
+                    >
+                      Open project
+                    </Button>
+
+                    <DeleteButton
+                      variant="icon"
+                      noun="project"
+                      name={project.name}
+                      path={`/projects/${project.id}`}
+                      consequence="Only an empty project can be deleted: delete its experiments, then its datasets, first. This cannot be undone."
+                      onDeleted={loadProjects}
+                    />
+                  </Stack>
                 </Stack>
               </CardContent>
             </Card>

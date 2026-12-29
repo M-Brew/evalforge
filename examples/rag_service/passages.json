@@ -1,0 +1,46 @@
+[
+  {
+    "id": "bundles-01",
+    "text": "Data bundles: the 1GB bundle costs GHS 12 and is valid for 7 days."
+  },
+  {
+    "id": "bundles-02",
+    "text": "Data bundles: the 5GB bundle costs GHS 50 and is valid for 30 days."
+  },
+  {
+    "id": "bundles-03",
+    "text": "Data bundles: the 10GB bundle costs GHS 90 and is valid for 30 days."
+  },
+  {
+    "id": "bundles-04",
+    "text": "Unused data does not roll over to the next bundle."
+  },
+  {
+    "id": "momo-01",
+    "text": "Mobile money: dial *170# and choose 'My Wallet' to check your mobile money balance. A 4-digit PIN is required."
+  },
+  {
+    "id": "momo-02",
+    "text": "Mobile money transfers under GHS 100 are free; transfers of GHS 100 or more carry a 1% fee."
+  },
+  {
+    "id": "sim-01",
+    "text": "A lost SIM can be blocked by calling 100 from any phone."
+  },
+  {
+    "id": "sim-02",
+    "text": "A replacement SIM costs GHS 5 and requires a valid Ghana Card at a service centre."
+  },
+  {
+    "id": "sim-03",
+    "text": "Service centres open 8am to 6pm, Monday to Saturday."
+  },
+  {
+    "id": "roam-01",
+    "text": "International roaming must be activated by dialling *135#."
+  },
+  {
+    "id": "roam-02",
+    "text": "Roaming calls in ECOWAS countries cost GHS 2 per minute."
+  }
+]

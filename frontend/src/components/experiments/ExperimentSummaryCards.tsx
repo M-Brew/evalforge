@@ -61,6 +61,10 @@ export default function ExperimentSummaryCards({
             evaluator.unclassified
               ? ` · ${evaluator.unclassified} no verdict`
               : ""
+          }${
+            evaluator.notApplicable
+              ? ` · ${evaluator.notApplicable} n/a`
+              : ""
           } · avg score ${formatScore(evaluator.averageScore)}`}
         />
       ))}

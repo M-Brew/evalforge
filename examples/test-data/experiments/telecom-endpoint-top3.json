@@ -1,0 +1,54 @@
+{
+  "project_id": "{{PROJECT_ID}}",
+  "dataset_version_id": "{{DATASET_VERSION_ID}}",
+  "name": "telecom-endpoint-top3",
+  "target": {
+    "type": "http",
+    "url": "http://localhost:8100/query",
+    "mode": "rag",
+    "parameters": {
+      "top_k": 3
+    },
+    "timeout_seconds": 10
+  },
+  "evaluators": [
+    {
+      "name": "retrieval_hit_rate",
+      "config": {
+        "k": 3
+      }
+    },
+    {
+      "name": "retrieval_recall",
+      "config": {
+        "k": 3
+      }
+    },
+    {
+      "name": "retrieval_precision",
+      "config": {
+        "k": 3
+      }
+    },
+    {
+      "name": "retrieval_mrr",
+      "config": {
+        "k": 3
+      }
+    },
+    {
+      "name": "retrieval_ndcg",
+      "config": {
+        "k": 3
+      }
+    },
+    {
+      "name": "abstention",
+      "config": {
+        "phrases": [
+          "I cannot determine that from the information provided"
+        ]
+      }
+    }
+  ]
+}

@@ -29,6 +29,7 @@ import MetricCard from "@/components/dashboard/MetricCard";
 import { experimentStatusTone } from "@/components/experiments/experimentStatusTone";
 import { api } from "@/lib/api";
 import { Project, Experiment } from "@/lib/types";
+import { targetLabel } from "@/lib/experimentTarget";
 
 export default function DashboardPage() {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -214,7 +215,7 @@ export default function DashboardPage() {
                         color: "text.secondary",
                       }}
                     >
-                      {experiment.model_name}
+                      {targetLabel(experiment)}
                     </TableCell>
                     <TableCell>
                       <StatusBadge

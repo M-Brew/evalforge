@@ -3,6 +3,7 @@
 import { Autocomplete, Box, TextField, Typography } from "@mui/material";
 
 import { Experiment } from "@/lib/types";
+import { targetLabel } from "@/lib/experimentTarget";
 
 /** Statuses the comparison API accepts. */
 export const COMPARABLE_STATUSES: Experiment["status"][] = [
@@ -15,12 +16,12 @@ export function isComparable(experiment: Experiment): boolean {
 }
 
 /**
- * Model, status and date. Shown under each name because names are
+ * Model (or endpoint), status and date. Shown under each name because names are
  * not unique: re-running a configuration often reuses its name.
  */
 export function describeExperiment(experiment: Experiment): string {
   return [
-    `${experiment.model_provider}/${experiment.model_name}`,
+    targetLabel(experiment),
     experiment.status.replaceAll("_", " "),
     `${experiment.total_examples} examples`,
     new Date(experiment.created_at).toLocaleString(),

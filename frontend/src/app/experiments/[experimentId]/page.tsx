@@ -13,9 +13,10 @@ import {
 } from "@mui/material";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 
+import DeleteButton from "@/components/common/DeleteButton";
 import PageLoading from "@/components/common/PageLoading";
 import ExperimentConfiguration from "@/components/experiments/ExperimentConfiguration";
 import ExperimentResultsTable from "@/components/experiments/ExperimentResultsTable";
@@ -37,6 +38,8 @@ import {
   ExperimentStatus as Status,
   Project,
 } from "@/lib/types";
+import { experimentDeleteBlocker } from "@/lib/deletion";
+import { targetLabel } from "@/lib/experimentTarget";
 
 const statusColors = {
   pending: "default",
@@ -53,6 +56,7 @@ type DatasetInfo = { dataset: Dataset; version: DatasetVersion };
 
 export default function ExperimentDetailPage() {
   const params = useParams();
+  const router = useRouter();
   const experimentId = params.experimentId as string;
 
   const [experiment, setExperiment] = useState<Experiment | null>(null);
@@ -240,10 +244,19 @@ export default function ExperimentDetailPage() {
             label={currentStatus.replaceAll("_", " ")}
             color={statusColors[currentStatus]}
           />
+          <Box sx={{ flexGrow: 1 }} />
+          <DeleteButton
+            noun="experiment"
+            name={experiment.name}
+            path={`/experiments/${experiment.id}`}
+            consequence="Its results and evaluations are deleted too. This cannot be undone."
+            blockedReason={experimentDeleteBlocker(currentStatus)}
+            onDeleted={() => router.push(`/projects/${experiment.project_id}`)}
+          />
         </Stack>
 
         <Typography color="text.secondary" sx={{ mt: 0.5 }}>
-          {experiment.model_provider}/{experiment.model_name} ·{" "}
+          {targetLabel(experiment)} ·{" "}
           {experiment.total_examples} examples ·{" "}
           {datasetInfo
             ? `${datasetInfo.dataset.name} (version ${datasetInfo.version.version}) · `

@@ -81,6 +81,13 @@ class TokenF1Evaluator(BaseEvaluator):
 
     name = "token_f1"
 
+    category = "reference"
+    description = (
+        "Word overlap between the answer and the reference answer "
+        "(F1)."
+    )
+    requirements = ("reference_answer",)
+
     options_model = ThresholdOptions
 
     def __init__(

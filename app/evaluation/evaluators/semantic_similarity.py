@@ -1,6 +1,5 @@
 from functools import lru_cache
-
-from sentence_transformers import SentenceTransformer
+from typing import TYPE_CHECKING
 
 from app.evaluation.contracts import (
     EvaluationInput,
@@ -14,11 +13,20 @@ from app.evaluation.evaluators.thresholds import (
     ThresholdConfig,
 )
 
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
+
 
 @lru_cache(maxsize=2)
 def load_embedding_model(
     model_name: str,
-) -> SentenceTransformer:
+) -> "SentenceTransformer":
+
+    # Imported here, not at module level: it loads PyTorch, which
+    # only workers that compute similarity need. The API builds
+    # the evaluator registry to check datasets at experiment
+    # creation and should not pay for it.
+    from sentence_transformers import SentenceTransformer
 
     return SentenceTransformer(model_name)
 
@@ -49,6 +57,13 @@ def cosine_similarity(
 class SemanticSimilarityEvaluator(BaseEvaluator):
 
     name = "semantic_similarity"
+
+    category = "reference"
+    description = (
+        "The answer means the same as the reference answer "
+        "(embedding similarity)."
+    )
+    requirements = ("reference_answer",)
 
     options_model = ThresholdOptions
 

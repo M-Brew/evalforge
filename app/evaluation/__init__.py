@@ -17,6 +17,19 @@ from app.evaluation.evaluators.llm_judge import (
     LLMJudgeEvaluator,
 )
 
+from app.evaluation.evaluators.abstention import (
+    AbstentionEvaluator,
+)
+
+from app.evaluation.evaluators.retrieval import (
+    RETRIEVAL_EVALUATORS,
+)
+
+from app.evaluation.evaluators.context_judges import (
+    ContextPrecisionEvaluator,
+    ContextRecallEvaluator,
+)
+
 from app.evaluation.evaluators.faithfulness import (
     FaithfulnessEvaluator,
 )
@@ -41,6 +54,15 @@ def create_evaluation_engine(
         SemanticSimilarityEvaluator()
     )
 
+    registry.register(
+        AbstentionEvaluator()
+    )
+
+    for retrieval_evaluator in RETRIEVAL_EVALUATORS:
+        registry.register(
+            retrieval_evaluator()
+        )
+
     if judge_model:
         registry.register(
             LLMJudgeEvaluator(
@@ -51,6 +73,20 @@ def create_evaluation_engine(
 
         registry.register(
             FaithfulnessEvaluator(
+                model=judge_model,
+                api_key=judge_api_key,
+            )
+        )
+
+        registry.register(
+            ContextPrecisionEvaluator(
+                model=judge_model,
+                api_key=judge_api_key,
+            )
+        )
+
+        registry.register(
+            ContextRecallEvaluator(
                 model=judge_model,
                 api_key=judge_api_key,
             )

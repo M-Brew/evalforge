@@ -54,6 +54,7 @@ RAG_ROW = {
     },
     "reference_answer": "REFERENCE ANSWER: GHS 50.",
     "reference_context": "REFERENCE CONTEXT: price list 2026.",
+    "reference_doc_ids": ["REFERENCE-DOC-ID"],
     "metadata": {"category": "METADATA-CATEGORY"},
 }
 
@@ -102,6 +103,7 @@ def load_examples(*rows: dict) -> list[DatasetExample]:
             input=example.input,
             reference_answer=example.reference_answer,
             reference_context=example.reference_context,
+            reference_doc_ids=example.reference_doc_ids,
             metadata_=example.metadata,
         )
         for example in parsed
@@ -192,6 +194,7 @@ def test_reference_fields_and_metadata_never_reach_the_prompt():
     assert "REFERENCE ANSWER" not in prompt
     assert "REFERENCE CONTEXT" not in prompt
     assert "METADATA-CATEGORY" not in prompt
+    assert "REFERENCE-DOC-ID" not in prompt
 
 
 @pytest.mark.parametrize(
@@ -293,6 +296,9 @@ def test_evaluation_receives_references_and_model_output():
         generated_output="It costs GHS 50.",
         reference_answer="REFERENCE ANSWER: GHS 50.",
         reference_context="REFERENCE CONTEXT: price list 2026.",
+        reference_doc_ids=["REFERENCE-DOC-ID"],
+        metadata={"category": "METADATA-CATEGORY"},
+        retrieved_contexts=None,
         evaluator_names=[],
         evaluator_configs={},
     )
@@ -313,6 +319,8 @@ def test_bridge_maps_fields_onto_evaluation_input():
         generated_output="It costs GHS 50.",
         reference_answer="REFERENCE ANSWER: GHS 50.",
         reference_context="REFERENCE CONTEXT: price list 2026.",
+        reference_doc_ids=["REFERENCE-DOC-ID"],
+        metadata={"category": "METADATA-CATEGORY"},
         evaluator_names=[],
     )
 
@@ -321,6 +329,9 @@ def test_bridge_maps_fields_onto_evaluation_input():
     assert data.output == "It costs GHS 50."
     assert data.reference == "REFERENCE ANSWER: GHS 50."
     assert data.context == "REFERENCE CONTEXT: price list 2026."
+    assert data.input_variables == RAG_ROW["input"]
+    assert data.metadata == {"category": "METADATA-CATEGORY"}
+    assert data.relevant_doc_ids == {"REFERENCE-DOC-ID": 1.0}
 
 
 def test_rendered_prompt_is_the_message_litellm_sends():

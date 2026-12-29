@@ -17,6 +17,10 @@ class ExactMatchEvaluator(BaseEvaluator):
 
     name = "exact_match"
 
+    category = "reference"
+    description = "The answer is exactly the reference answer."
+    requirements = ("reference_answer",)
+
     options_model = ExactMatchOptions
 
     def __init__(

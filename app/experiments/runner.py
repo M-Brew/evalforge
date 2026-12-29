@@ -8,6 +8,13 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.adapters.base import ModelAdapter, ModelRequest, ModelResponse
+from app.adapters.http_target import (
+    HttpTargetAdapter,
+    TargetAdapter,
+    TargetRequest,
+    TargetResponse,
+)
+from app.adapters.target_config import HttpTarget
 from app.core.config import settings
 from app.experiments.evaluation_bridge import (
     ExperimentEvaluationBridge,
@@ -96,9 +103,11 @@ class ExperimentRunner:
         store: ExecutionStore | None = None,
         max_example_attempts: int | None = None,
         max_prompt_characters: int | None = None,
+        target_adapter: TargetAdapter | None = None,
     ):
         self.db = db
         self.model_adapter = model_adapter
+        self.target_adapter = target_adapter or HttpTargetAdapter()
         self.evaluation_bridge = evaluation_bridge
         self.prompt_renderer = (
             prompt_renderer or PromptRenderer()
@@ -381,9 +390,12 @@ class ExperimentRunner:
 
         The sequence is: render the prompt, call the model, save
         the output and usage, run the evaluators, save their
-        results and mark the example complete. A lease whose
-        output was saved by an earlier attempt skips straight to
-        evaluation, so the model is not called again.
+        results and mark the example complete. For an endpoint
+        target, the endpoint is called instead of rendering and
+        calling a model, and its retrieved passages are saved with
+        its answer. A lease whose output was saved by an earlier
+        attempt skips straight to evaluation, so the model or
+        endpoint is not called again.
         """
 
         with tracer.start_as_current_span(
@@ -412,6 +424,29 @@ class ExperimentRunner:
 
             if lease.model_completed:
                 generated_output = lease.generated_output or ""
+                retrieved_contexts = lease.retrieved_contexts
+
+            elif experiment.target_type == "http":
+                target_response = self._call_target(
+                    experiment=experiment,
+                    example=example,
+                    lease=lease,
+                )
+                generated_output = target_response.answer or ""
+                retrieved_contexts = target_response.contexts
+
+                # Checkpoint, as for a model: a resumed task
+                # evaluates the saved answer and passages without
+                # calling the endpoint again.
+                self.store.save_output(
+                    lease,
+                    output=target_response.answer,
+                    latency_ms=target_response.latency_ms,
+                    input_tokens=target_response.input_tokens,
+                    output_tokens=target_response.output_tokens,
+                    estimated_cost=target_response.estimated_cost,
+                    retrieved_contexts=target_response.contexts,
+                )
 
             else:
                 response, latency_ms = self._generate(
@@ -419,6 +454,7 @@ class ExperimentRunner:
                     example=example,
                 )
                 generated_output = response.output
+                retrieved_contexts = None
 
                 # Checkpoint: if evaluation fails or the worker is
                 # interrupted, the output is kept and a resumed
@@ -442,6 +478,9 @@ class ExperimentRunner:
                     generated_output=generated_output,
                     reference_answer=example.reference_answer,
                     reference_context=example.reference_context,
+                    reference_doc_ids=example.reference_doc_ids,
+                    metadata=example.metadata_,
+                    retrieved_contexts=retrieved_contexts,
                     evaluator_names=evaluator_names,
                     evaluator_configs=evaluator_configs,
                 )
@@ -477,6 +516,31 @@ class ExperimentRunner:
             )
 
             EXAMPLE_RESULTS.labels(status="completed").inc()
+
+    def _call_target(
+        self,
+        *,
+        experiment: Experiment,
+        example: DatasetExample,
+        lease: Lease,
+    ) -> TargetResponse:
+        """Send the example's input to the endpoint."""
+
+        with tracer.start_as_current_span("target.execution"):
+            return self.target_adapter.call(
+                TargetRequest(
+                    target=HttpTarget.model_validate(
+                        experiment.target_config
+                    ),
+                    # Only the runtime input, as for prompts:
+                    # references and metadata are never sent.
+                    input=example.input,
+                    example_id=example.external_id,
+                    # The result row is the same for every attempt
+                    # at the example.
+                    idempotency_key=str(lease.result_id),
+                )
+            )
 
     def _generate(
         self,

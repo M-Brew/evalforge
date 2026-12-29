@@ -12,12 +12,14 @@ import {
 import { GridPaginationModel } from "@mui/x-data-grid";
 
 import { useEffect, useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 
+import DeleteButton from "@/components/common/DeleteButton";
 import FileUpload from "@/components/common/FileUpload";
 import DatasetExamplesGrid from "@/components/datasets/DatasetExamplesGrid";
 import { api } from "@/lib/api";
 import {
+  Dataset,
   DatasetExample,
   DatasetVersion,
   Paginated,
@@ -30,9 +32,19 @@ const DEFAULT_PAGE_SIZE = 25;
 
 export default function DatasetDetailPage() {
   const params = useParams();
+  const router = useRouter();
 
   const projectId = params.projectId as string;
   const datasetId = params.datasetId as string;
+
+  const [dataset, setDataset] = useState<Dataset | null>(null);
+
+  useEffect(() => {
+    api
+      .get<Dataset>(`/datasets/${datasetId}`)
+      .then(setDataset)
+      .catch(() => undefined);
+  }, [datasetId]);
 
   const [versions, setVersions] =
     useState<DatasetVersion[]>([]);
@@ -139,15 +151,29 @@ export default function DatasetDetailPage() {
 
   return (
     <Stack spacing={3}>
-      <Box>
-        <Typography variant="h4" sx={{ fontWeight: 700 }}>
-          Dataset versions
-        </Typography>
+      <Stack
+        direction="row"
+        spacing={2}
+        sx={{ justifyContent: "space-between", alignItems: "flex-start" }}
+      >
+        <Box>
+          <Typography variant="h4" sx={{ fontWeight: 700 }}>
+            {dataset?.name ?? "Dataset versions"}
+          </Typography>
 
-        <Typography color="text.secondary">
-          Dataset ID: {datasetId}
-        </Typography>
-      </Box>
+          <Typography color="text.secondary">
+            Dataset ID: {datasetId}
+          </Typography>
+        </Box>
+
+        <DeleteButton
+          noun="dataset"
+          name={dataset?.name ?? "this dataset"}
+          path={`/datasets/${datasetId}`}
+          consequence="All its versions and examples are deleted too. A dataset that experiments use cannot be deleted. This cannot be undone."
+          onDeleted={() => router.push(`/projects/${projectId}/datasets`)}
+        />
+      </Stack>
 
       {error && <Alert severity="error">{error}</Alert>}
 

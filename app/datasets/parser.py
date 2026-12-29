@@ -88,6 +88,31 @@ def parse_metadata(
     )
 
 
+def parse_reference_doc_ids(
+    value: Any,
+) -> Any:
+    """
+    In a CSV file the column holds JSON text: a list of ids or
+    an object of {id: grade}. An empty cell means not labelled.
+    """
+
+    if value is None or value == "":
+        return None
+
+    if isinstance(value, str):
+
+        try:
+            return json.loads(value)
+
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                "reference_doc_ids must be a JSON list of ids "
+                "or an object of {id: grade}."
+            ) from exc
+
+    return value
+
+
 def validate_row(
     row: dict[str, Any],
     row_number: int,
@@ -99,6 +124,9 @@ def validate_row(
             "input": parse_input(row.get("input")),
             "metadata": parse_metadata(
                 row.get("metadata", {})
+            ),
+            "reference_doc_ids": parse_reference_doc_ids(
+                row.get("reference_doc_ids")
             ),
         }
 

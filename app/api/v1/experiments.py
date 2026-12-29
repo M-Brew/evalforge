@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Response, status
 from sqlalchemy import select
 
 from app.api.dependencies import CurrentUser, DbSession
@@ -21,6 +21,7 @@ from app.schemas.experiments import (
 from app.services.authorization import get_owned_result
 from app.services.experiment_service import (
     create_experiment,
+    delete_experiment,
     get_experiment,
     list_experiment_results_detailed,
     list_experiments,
@@ -65,6 +66,7 @@ def create_experiment_endpoint(
         prompt_template=payload.prompt_template,
         evaluator_config=evaluator_config,
         owner_id=user.id,
+        target=payload.target,
     )
 
 
@@ -94,6 +96,27 @@ def get_experiment_endpoint(
     user: CurrentUser,
 ):
     return get_experiment(db, experiment_id, owner_id=user.id)
+
+
+@router.delete(
+    "/{experiment_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_experiment_endpoint(
+    experiment_id: UUID,
+    db: DbSession,
+    user: CurrentUser,
+):
+    """
+    Delete an experiment with its results and evaluations.
+
+    - 404 if it does not exist or belongs to another user.
+    - 409 (EXPERIMENT_ACTIVE) while it is queued or running.
+    """
+
+    delete_experiment(db, experiment_id, owner_id=user.id)
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(

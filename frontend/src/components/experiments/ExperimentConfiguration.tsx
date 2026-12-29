@@ -9,6 +9,7 @@ import {
 
 import { ReactNode } from "react";
 
+import { endpointTarget } from "@/lib/experimentTarget";
 import { Experiment } from "@/lib/types";
 import { fontMono } from "@/app/theme";
 
@@ -19,7 +20,10 @@ export default function ExperimentConfiguration({
   experiment: Experiment;
   datasetLabel: ReactNode;
 }) {
-  const parameters = Object.entries(experiment.model_parameters ?? {});
+  const endpoint = endpointTarget(experiment);
+  const parameters = Object.entries(
+    (endpoint ? endpoint.parameters : experiment.model_parameters) ?? {}
+  );
   const evaluators = experiment.evaluator_config?.evaluators ?? [];
 
   return (
@@ -36,17 +40,35 @@ export default function ExperimentConfiguration({
               m: 0,
             }}
           >
-            <Term>Model</Term>
-            <Value>
-              <code>
-                {experiment.model_provider}/{experiment.model_name}
-              </code>
-            </Value>
+            {endpoint ? (
+              <>
+                <Term>Endpoint</Term>
+                <Value>
+                  <code>{endpoint.url}</code>
+                </Value>
+
+                <Term>Mode</Term>
+                <Value>
+                  {endpoint.mode === "retrieval"
+                    ? "Retrieval only (no answer)"
+                    : "Retrieval and answer"}
+                </Value>
+              </>
+            ) : (
+              <>
+                <Term>Model</Term>
+                <Value>
+                  <code>
+                    {experiment.model_provider}/{experiment.model_name}
+                  </code>
+                </Value>
+              </>
+            )}
 
             <Term>Parameters</Term>
             <Value>
               {parameters.length === 0 ? (
-                "Provider defaults"
+                endpoint ? "None" : "Provider defaults"
               ) : (
                 <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
                   {parameters.map(([key, value]) => (
@@ -87,6 +109,7 @@ export default function ExperimentConfiguration({
             <Value>{datasetLabel}</Value>
           </Box>
 
+          {experiment.prompt_template != null && (
           <Box>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
               Prompt template
@@ -114,6 +137,7 @@ export default function ExperimentConfiguration({
               </Typography>
             )}
           </Box>
+          )}
         </Stack>
       </CardContent>
     </Card>
